@@ -6,7 +6,10 @@ import { telemetry, type ProcessKind } from "@/infrastructure/telemetry/collecto
 
 const { Pool } = pg;
 
+const SCHEMA_REV = "20261129-2fa";
+
 interface DbSingleton {
+  schemaRev: string;
   pool: pg.Pool;
   prisma: PrismaClient;
 }
@@ -77,13 +80,14 @@ function createInstrumentedPool(processKind: ProcessKind): pg.Pool {
 }
 
 export function initDb(processKind: ProcessKind = "web"): DbSingleton {
-  if (!globalForDb.__walyDb) {
-    const pool = createInstrumentedPool(processKind);
+  if (!globalForDb.__walyDb || globalForDb.__walyDb.schemaRev !== SCHEMA_REV) {
+    const pool =
+      globalForDb.__walyDb?.pool ?? createInstrumentedPool(processKind);
     const adapter = new PrismaPg(
       pool as unknown as ConstructorParameters<typeof PrismaPg>[0],
     );
     const prisma = new PrismaClient({ adapter });
-    globalForDb.__walyDb = { pool, prisma };
+    globalForDb.__walyDb = { schemaRev: SCHEMA_REV, pool, prisma };
   }
   return globalForDb.__walyDb;
 }
