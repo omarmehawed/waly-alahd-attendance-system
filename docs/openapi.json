@@ -1,0 +1,4108 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Waly Al Ahd Workforce & Biometric Management System API",
+    "version": "1.0.0",
+    "description": "Standalone Enterprise Workforce Management, Biometric Device Management, Exclusive Multi-Source Acquisition, Deterministic Attendance Engine, and Hospital HR/Payroll Integration API (v1)."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3000",
+      "description": "Standalone Web Application Server"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "sessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "better-auth.session_token",
+        "description": "Better Auth HTTP-only database session cookie"
+      },
+      "hmacWebhook": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Signature",
+        "description": "HMAC-SHA256 signature over `${X-Timestamp}.${rawBody}` paired with X-Timestamp and X-Api-Key"
+      }
+    },
+    "schemas": {
+      "ApiEnvelopeOk": {
+        "type": "object",
+        "required": [
+          "ok",
+          "data"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "data": {}
+        }
+      },
+      "SourceMode": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "string",
+        "enum": [
+          "DISABLED",
+          "ZKBIO_TIME",
+          "ADMS_PUSH",
+          "MANUAL_FILE_IMPORT"
+        ]
+      },
+      "PolicyConfig": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "attendanceType": {
+            "default": "SHIFT_BASED",
+            "type": "string",
+            "enum": [
+              "FIXED",
+              "FLEXIBLE",
+              "OPEN",
+              "HOURLY",
+              "DAILY",
+              "WEEKLY_HOURS",
+              "MONTHLY_HOURS",
+              "SHIFT_BASED",
+              "ON_CALL"
+            ]
+          },
+          "calculationMethod": {
+            "default": "ALL_PAIRED_SESSIONS",
+            "type": "string",
+            "enum": [
+              "FIRST_IN_LAST_OUT",
+              "ALL_PAIRED_SESSIONS",
+              "SCHEDULED_SHIFT",
+              "MIN_MAX_WINDOW",
+              "EXPLICIT_DEVICE_STATUS",
+              "CONFIRMED_STATE_MACHINE",
+              "FLEXIBLE_ACCUMULATION",
+              "DAILY_REQUIRED_HOURS",
+              "PERIOD_REQUIRED_HOURS"
+            ]
+          },
+          "workingDays": {
+            "default": [
+              0,
+              1,
+              2,
+              3,
+              4
+            ],
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 6
+            }
+          },
+          "businessDayBoundaryLocal": {
+            "default": "00:00",
+            "type": "string"
+          },
+          "timezone": {
+            "default": "Africa/Cairo",
+            "type": "string"
+          },
+          "scheduledStartLocal": {
+            "default": "08:00",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scheduledEndLocal": {
+            "default": "16:00",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dailyRequiredSeconds": {
+            "default": 28800,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "weeklyRequiredSeconds": {
+            "default": null,
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "monthlyRequiredSeconds": {
+            "default": null,
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "minDailySecondsForPresent": {
+            "default": 3600,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "halfDayThresholdSeconds": {
+            "default": 14400,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "maxSessionSeconds": {
+            "default": 57600,
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 9007199254740991
+          },
+          "maxDailySeconds": {
+            "default": 86400,
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 9007199254740991
+          },
+          "earliestCheckInBeforeSec": {
+            "default": 7200,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "latestCheckInAfterSec": {
+            "default": 21600,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "earlyArrivalTreatment": {
+            "default": "CLAMP_TO_SCHEDULE",
+            "type": "string",
+            "enum": [
+              "CLAMP_TO_SCHEDULE",
+              "COUNT_AS_WORK",
+              "OVERTIME_IF_ELIGIBLE"
+            ]
+          },
+          "graceInSeconds": {
+            "default": 900,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "deductGraceWhenLate": {
+            "default": true,
+            "type": "boolean"
+          },
+          "maxAcceptableLateSeconds": {
+            "default": null,
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "convertExcessiveLateToAbsence": {
+            "default": false,
+            "type": "boolean"
+          },
+          "missingCheckInHandling": {
+            "default": "KEEP_INCOMPLETE",
+            "type": "string",
+            "enum": [
+              "KEEP_INCOMPLETE",
+              "REQUIRE_MANUAL_REVIEW",
+              "REQUEST_EMPLOYEE_CORRECTION",
+              "REQUEST_MANAGER_APPROVAL",
+              "ESTIMATE_FROM_SCHEDULE",
+              "AUTO_CLOSE_SESSION"
+            ]
+          },
+          "earliestCheckOutBeforeSec": {
+            "default": 21600,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "latestCheckOutAfterSec": {
+            "default": 21600,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "graceOutSeconds": {
+            "default": 0,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "earlyDepartureHandling": {
+            "default": "DEDUCT_MISSING",
+            "type": "string",
+            "enum": [
+              "DEDUCT_MISSING",
+              "IGNORE_WITHIN_GRACE",
+              "FLAG_EXCEPTION"
+            ]
+          },
+          "lateDepartureTreatment": {
+            "default": "OVERTIME_IF_ELIGIBLE",
+            "type": "string",
+            "enum": [
+              "CLAMP_TO_SCHEDULE",
+              "COUNT_AS_WORK",
+              "OVERTIME_IF_ELIGIBLE"
+            ]
+          },
+          "missingCheckOutHandling": {
+            "default": "KEEP_INCOMPLETE",
+            "type": "string",
+            "enum": [
+              "KEEP_INCOMPLETE",
+              "REQUIRE_MANUAL_REVIEW",
+              "REQUEST_EMPLOYEE_CORRECTION",
+              "REQUEST_MANAGER_APPROVAL",
+              "ESTIMATE_FROM_SCHEDULE",
+              "AUTO_CLOSE_SESSION"
+            ]
+          },
+          "autoCloseAfterSeconds": {
+            "default": null,
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 60,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "absenceEvaluationDelaySeconds": {
+            "default": 14400,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "allowUnscheduledWork": {
+            "default": true,
+            "type": "boolean"
+          },
+          "duplicateIntervalSeconds": {
+            "default": 120,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "crossDeviceDuplicateDetection": {
+            "default": true,
+            "type": "boolean"
+          },
+          "sameDirectionOnlyDuplicate": {
+            "default": false,
+            "type": "boolean"
+          },
+          "workRounding": {
+            "default": {
+              "mode": "NONE",
+              "intervalSeconds": 60
+            },
+            "type": "object",
+            "properties": {
+              "mode": {
+                "default": "NONE",
+                "type": "string",
+                "enum": [
+                  "NONE",
+                  "NEAREST",
+                  "UP",
+                  "DOWN"
+                ]
+              },
+              "intervalSeconds": {
+                "default": 60,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "mode",
+              "intervalSeconds"
+            ],
+            "additionalProperties": false
+          },
+          "breaks": {
+            "default": {
+              "mode": "NONE",
+              "paid": false,
+              "durationSeconds": 0,
+              "minSessionSecondsForAutoBreak": 18000,
+              "minBreakSeconds": 0,
+              "maxBreakSeconds": 7200,
+              "windowStartLocal": null,
+              "windowEndLocal": null,
+              "allowMultiple": true,
+              "missedBreakAction": "IGNORE",
+              "requiresApproval": false
+            },
+            "type": "object",
+            "properties": {
+              "mode": {
+                "default": "NONE",
+                "type": "string",
+                "enum": [
+                  "NONE",
+                  "AUTO_DEDUCT",
+                  "FIXED_WINDOW",
+                  "FLEXIBLE",
+                  "PUNCH_BASED"
+                ]
+              },
+              "paid": {
+                "default": false,
+                "type": "boolean"
+              },
+              "durationSeconds": {
+                "default": 0,
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "minSessionSecondsForAutoBreak": {
+                "default": 18000,
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "minBreakSeconds": {
+                "default": 0,
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "maxBreakSeconds": {
+                "default": 7200,
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "windowStartLocal": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "windowEndLocal": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "allowMultiple": {
+                "default": true,
+                "type": "boolean"
+              },
+              "missedBreakAction": {
+                "default": "IGNORE",
+                "type": "string",
+                "enum": [
+                  "IGNORE",
+                  "DEDUCT_ANYWAY",
+                  "FLAG_EXCEPTION",
+                  "REQUIRE_APPROVAL"
+                ]
+              },
+              "requiresApproval": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "mode",
+              "paid",
+              "durationSeconds",
+              "minSessionSecondsForAutoBreak",
+              "minBreakSeconds",
+              "maxBreakSeconds",
+              "windowStartLocal",
+              "windowEndLocal",
+              "allowMultiple",
+              "missedBreakAction",
+              "requiresApproval"
+            ],
+            "additionalProperties": false
+          },
+          "overtime": {
+            "default": {
+              "enabled": true,
+              "allowBeforeShift": false,
+              "allowAfterShift": true,
+              "dailyThresholdSeconds": null,
+              "weeklyThresholdSeconds": null,
+              "holidayAsOvertime": true,
+              "weekendAsOvertime": true,
+              "minOvertimeSeconds": 900,
+              "maxDailyOvertimeSeconds": 28800,
+              "requiresApproval": true,
+              "rounding": {
+                "mode": "NONE",
+                "intervalSeconds": 60
+              },
+              "payrollCodeWeekday": "OT_REGULAR",
+              "payrollCodeWeekend": "OT_WEEKEND",
+              "payrollCodeHoliday": "OT_HOLIDAY",
+              "payrollCodeNight": "OT_NIGHT"
+            },
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "default": true,
+                "type": "boolean"
+              },
+              "allowBeforeShift": {
+                "default": false,
+                "type": "boolean"
+              },
+              "allowAfterShift": {
+                "default": true,
+                "type": "boolean"
+              },
+              "dailyThresholdSeconds": {
+                "default": null,
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "weeklyThresholdSeconds": {
+                "default": null,
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "holidayAsOvertime": {
+                "default": true,
+                "type": "boolean"
+              },
+              "weekendAsOvertime": {
+                "default": true,
+                "type": "boolean"
+              },
+              "minOvertimeSeconds": {
+                "default": 900,
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "maxDailyOvertimeSeconds": {
+                "default": 28800,
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "requiresApproval": {
+                "default": true,
+                "type": "boolean"
+              },
+              "rounding": {
+                "default": {
+                  "mode": "NONE",
+                  "intervalSeconds": 60
+                },
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "default": "NONE",
+                    "type": "string",
+                    "enum": [
+                      "NONE",
+                      "NEAREST",
+                      "UP",
+                      "DOWN"
+                    ]
+                  },
+                  "intervalSeconds": {
+                    "default": 60,
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "mode",
+                  "intervalSeconds"
+                ],
+                "additionalProperties": false
+              },
+              "payrollCodeWeekday": {
+                "default": "OT_REGULAR",
+                "type": "string"
+              },
+              "payrollCodeWeekend": {
+                "default": "OT_WEEKEND",
+                "type": "string"
+              },
+              "payrollCodeHoliday": {
+                "default": "OT_HOLIDAY",
+                "type": "string"
+              },
+              "payrollCodeNight": {
+                "default": "OT_NIGHT",
+                "type": "string"
+              }
+            },
+            "required": [
+              "enabled",
+              "allowBeforeShift",
+              "allowAfterShift",
+              "dailyThresholdSeconds",
+              "weeklyThresholdSeconds",
+              "holidayAsOvertime",
+              "weekendAsOvertime",
+              "minOvertimeSeconds",
+              "maxDailyOvertimeSeconds",
+              "requiresApproval",
+              "rounding",
+              "payrollCodeWeekday",
+              "payrollCodeWeekend",
+              "payrollCodeHoliday",
+              "payrollCodeNight"
+            ],
+            "additionalProperties": false
+          },
+          "excludeUnapprovedEstimatesFromPayroll": {
+            "default": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "attendanceType",
+          "calculationMethod",
+          "workingDays",
+          "businessDayBoundaryLocal",
+          "timezone",
+          "scheduledStartLocal",
+          "scheduledEndLocal",
+          "dailyRequiredSeconds",
+          "weeklyRequiredSeconds",
+          "monthlyRequiredSeconds",
+          "minDailySecondsForPresent",
+          "halfDayThresholdSeconds",
+          "maxSessionSeconds",
+          "maxDailySeconds",
+          "earliestCheckInBeforeSec",
+          "latestCheckInAfterSec",
+          "earlyArrivalTreatment",
+          "graceInSeconds",
+          "deductGraceWhenLate",
+          "maxAcceptableLateSeconds",
+          "convertExcessiveLateToAbsence",
+          "missingCheckInHandling",
+          "earliestCheckOutBeforeSec",
+          "latestCheckOutAfterSec",
+          "graceOutSeconds",
+          "earlyDepartureHandling",
+          "lateDepartureTreatment",
+          "missingCheckOutHandling",
+          "autoCloseAfterSeconds",
+          "absenceEvaluationDelaySeconds",
+          "allowUnscheduledWork",
+          "duplicateIntervalSeconds",
+          "crossDeviceDuplicateDetection",
+          "sameDirectionOnlyDuplicate",
+          "workRounding",
+          "breaks",
+          "overtime",
+          "excludeUnapprovedEstimatesFromPayroll"
+        ],
+        "additionalProperties": false
+      },
+      "CanonicalAttendanceResult": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "employeeId": {
+            "type": "string"
+          },
+          "organizationId": {
+            "type": "string"
+          },
+          "branchId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "departmentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "businessDate": {
+            "type": "string"
+          },
+          "resultKey": {
+            "type": "string"
+          },
+          "rosterAssignmentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shiftCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scheduledStartUtc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scheduledEndUtc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "actualFirstInUtc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "actualLastOutUtc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requiredSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "workedSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "paidWorkedSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "breakSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "unpaidBreakSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "lateSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "earlyDepartureSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "overtimeSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "approvedOvertimeSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "missingSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "attendanceStatus": {
+            "type": "string",
+            "enum": [
+              "PRESENT",
+              "LATE",
+              "EARLY_DEPARTURE",
+              "LATE_AND_EARLY",
+              "ABSENT",
+              "HALF_DAY",
+              "ON_LEAVE",
+              "HOLIDAY",
+              "WEEKEND",
+              "OFF_DAY",
+              "INCOMPLETE",
+              "PENDING_DATA",
+              "UNSCHEDULED_WORK",
+              "NOT_EVALUATED"
+            ]
+          },
+          "calculationStatus": {
+            "type": "string",
+            "enum": [
+              "PROVISIONAL",
+              "COMPLETE",
+              "ESTIMATED",
+              "REVIEW_REQUIRED",
+              "FAILED"
+            ]
+          },
+          "completeness": {
+            "type": "string",
+            "enum": [
+              "NOT_RECEIVED",
+              "PARTIAL",
+              "RECEIVED",
+              "VERIFIED_COMPLETE"
+            ]
+          },
+          "approvalState": {
+            "type": "string",
+            "enum": [
+              "UNREVIEWED",
+              "PENDING_APPROVAL",
+              "APPROVED",
+              "REJECTED"
+            ]
+          },
+          "lockState": {
+            "type": "string",
+            "enum": [
+              "OPEN",
+              "LOCKED",
+              "REOPENED"
+            ]
+          },
+          "presenceState": {
+            "type": "string",
+            "enum": [
+              "OUT",
+              "IN",
+              "ON_BREAK",
+              "TEMPORARY_EXIT",
+              "INCOMPLETE",
+              "UNKNOWN",
+              "REVIEW_REQUIRED"
+            ]
+          },
+          "isEstimated": {
+            "type": "boolean"
+          },
+          "hasManualAdjustments": {
+            "type": "boolean"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ZKBIO_TIME",
+                "ADMS_PUSH",
+                "MANUAL_FILE_IMPORT",
+                "MANUAL_CORRECTION",
+                "SIMULATION"
+              ]
+            }
+          },
+          "policyVersionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "engineVersion": {
+            "type": "string"
+          },
+          "inputHash": {
+            "type": "string"
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "businessDate": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "WORK",
+                    "BREAK",
+                    "TEMPORARY_EXIT"
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "CLOSED",
+                    "OPEN",
+                    "INCOMPLETE_MISSING_IN",
+                    "INCOMPLETE_MISSING_OUT",
+                    "ESTIMATED"
+                  ]
+                },
+                "startAtUtc": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "endAtUtc": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "startRawEventId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "endRawEventId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "startDeviceId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "endDeviceId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "startEstimated": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "endEstimated": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "durationSeconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "paid": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "businessDate",
+                "kind",
+                "status",
+                "startAtUtc",
+                "endAtUtc",
+                "startRawEventId",
+                "endRawEventId",
+                "startDeviceId",
+                "endDeviceId",
+                "startEstimated",
+                "endEstimated",
+                "durationSeconds",
+                "paid"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "provenance": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "RAW_EVENT",
+                    "INTERPRETED_PUNCH",
+                    "DEVICE_CONFIG_VERSION",
+                    "MAPPING_VERSION",
+                    "POLICY_VERSION",
+                    "RULE_VERSION",
+                    "SHIFT_VERSION",
+                    "CALENDAR",
+                    "ADJUSTMENT",
+                    "LEAVE",
+                    "HOLIDAY"
+                  ]
+                },
+                "refId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "refId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "trace": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "stage": {
+                  "type": "string",
+                  "enum": [
+                    "EVENT_VALIDATION",
+                    "IDENTITY_RESOLUTION",
+                    "DEVICE_DIRECTION",
+                    "DUPLICATE_HANDLING",
+                    "SHIFT_RESOLUTION",
+                    "SESSION_CREATION",
+                    "BREAK_PROCESSING",
+                    "ATTENDANCE_CLASSIFICATION",
+                    "OVERTIME_CALCULATION",
+                    "APPROVAL_REQUIREMENTS"
+                  ]
+                },
+                "step": {
+                  "type": "string"
+                },
+                "ruleVersionId": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ruleCode": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "matched": {
+                  "type": "boolean"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                }
+              },
+              "required": [
+                "stage",
+                "step",
+                "ruleVersionId",
+                "ruleCode",
+                "matched",
+                "summary"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "narrative": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "employeeId",
+          "organizationId",
+          "branchId",
+          "departmentId",
+          "businessDate",
+          "resultKey",
+          "rosterAssignmentId",
+          "shiftCode",
+          "scheduledStartUtc",
+          "scheduledEndUtc",
+          "actualFirstInUtc",
+          "actualLastOutUtc",
+          "requiredSeconds",
+          "workedSeconds",
+          "paidWorkedSeconds",
+          "breakSeconds",
+          "unpaidBreakSeconds",
+          "lateSeconds",
+          "earlyDepartureSeconds",
+          "overtimeSeconds",
+          "approvedOvertimeSeconds",
+          "missingSeconds",
+          "attendanceStatus",
+          "calculationStatus",
+          "completeness",
+          "approvalState",
+          "lockState",
+          "presenceState",
+          "isEstimated",
+          "hasManualAdjustments",
+          "sources",
+          "policyVersionId",
+          "engineVersion",
+          "inputHash",
+          "sessions",
+          "provenance",
+          "trace",
+          "narrative"
+        ],
+        "additionalProperties": false
+      },
+      "RuleSimulationRequest": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "timezone": {
+            "default": "Africa/Cairo",
+            "type": "string"
+          },
+          "dateFrom": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "dateTo": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "evaluationTimeUtc": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "completeness": {
+            "default": "VERIFIED_COMPLETE",
+            "type": "string",
+            "enum": [
+              "NOT_RECEIVED",
+              "PARTIAL",
+              "RECEIVED",
+              "VERIFIED_COMPLETE"
+            ]
+          },
+          "employee": {
+            "default": {
+              "employeeCode": "SIM-EMP-001",
+              "employmentStatus": "ACTIVE",
+              "isActive": true,
+              "hireDate": null,
+              "terminationDate": null
+            },
+            "type": "object",
+            "properties": {
+              "employeeCode": {
+                "default": "SIM-EMP-001",
+                "type": "string"
+              },
+              "employmentStatus": {
+                "default": "ACTIVE",
+                "type": "string",
+                "enum": [
+                  "ACTIVE",
+                  "ON_LEAVE",
+                  "SUSPENDED",
+                  "TERMINATED",
+                  "RETIRED",
+                  "UNKNOWN"
+                ]
+              },
+              "isActive": {
+                "default": true,
+                "type": "boolean"
+              },
+              "hireDate": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminationDate": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "employeeCode",
+              "employmentStatus",
+              "isActive",
+              "hireDate",
+              "terminationDate"
+            ],
+            "additionalProperties": false
+          },
+          "devices": {
+            "default": [
+              {
+                "deviceId": "dev-gate-1",
+                "deviceCode": "GATE-1-IN",
+                "mode": "CHECK_IN_ONLY",
+                "statusMapping": {}
+              },
+              {
+                "deviceId": "dev-gate-2",
+                "deviceCode": "GATE-2-OUT",
+                "mode": "CHECK_OUT_ONLY",
+                "statusMapping": {}
+              },
+              {
+                "deviceId": "dev-break",
+                "deviceCode": "CANTEEN-BREAK",
+                "mode": "RESPECT_DEVICE_STATUS",
+                "statusMapping": {
+                  "BREAK_START": "BREAK_START",
+                  "BREAK_END": "BREAK_END"
+                }
+              }
+            ],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "deviceId": {
+                  "type": "string"
+                },
+                "deviceCode": {
+                  "type": "string"
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "CHECK_IN_ONLY",
+                    "CHECK_OUT_ONLY",
+                    "CHECK_IN_AND_OUT",
+                    "AUTO_DIRECTION",
+                    "RESPECT_DEVICE_STATUS",
+                    "FIRST_IN_LAST_OUT",
+                    "BREAK_START_ONLY",
+                    "BREAK_END_ONLY",
+                    "TEMPORARY_EXIT",
+                    "TEMPORARY_RETURN",
+                    "DEPARTMENT_ENTRY",
+                    "DEPARTMENT_EXIT",
+                    "INTERNAL_MOVEMENT",
+                    "MONITORING_ONLY",
+                    "IGNORE_FOR_ATTENDANCE",
+                    "CUSTOM_MAPPING"
+                  ]
+                },
+                "statusMapping": {
+                  "default": {},
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "enum": [
+                      "IN",
+                      "OUT",
+                      "BREAK_START",
+                      "BREAK_END",
+                      "TEMP_EXIT",
+                      "TEMP_RETURN",
+                      "NEUTRAL",
+                      "UNKNOWN"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "deviceId",
+                "deviceCode",
+                "mode",
+                "statusMapping"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "punches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "deviceId": {
+                  "default": "dev-gate-1",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "localDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                },
+                "localTime": {
+                  "type": "string",
+                  "pattern": "^\\d{2}:\\d{2}(:\\d{2})?$"
+                },
+                "occurredAtUtc": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                },
+                "rawStatus": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "deviceId",
+                "rawStatus"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "shifts": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "businessDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                },
+                "shiftCode": {
+                  "default": "MORNING",
+                  "type": "string"
+                },
+                "startLocal": {
+                  "type": "string",
+                  "pattern": "^\\d{2}:\\d{2}$"
+                },
+                "endLocal": {
+                  "type": "string",
+                  "pattern": "^\\d{2}:\\d{2}$"
+                },
+                "crossesMidnight": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "graceInSec": {
+                  "default": 900,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "graceOutSec": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "businessDate",
+                "shiftCode",
+                "startLocal",
+                "endLocal",
+                "crossesMidnight",
+                "graceInSec",
+                "graceOutSec"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "holidays": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "dateFrom": {
+                  "type": "string"
+                },
+                "dateTo": {
+                  "type": "string"
+                },
+                "isPaid": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name",
+                "dateFrom",
+                "dateTo",
+                "isPaid"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "leaves": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "dateFrom": {
+                  "type": "string"
+                },
+                "dateTo": {
+                  "type": "string"
+                },
+                "isPaid": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "dateFrom",
+                "dateTo",
+                "isPaid"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "policyA": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "default": "Policy A",
+                "type": "string"
+              },
+              "config": {
+                "type": "object",
+                "properties": {
+                  "attendanceType": {
+                    "default": "SHIFT_BASED",
+                    "type": "string",
+                    "enum": [
+                      "FIXED",
+                      "FLEXIBLE",
+                      "OPEN",
+                      "HOURLY",
+                      "DAILY",
+                      "WEEKLY_HOURS",
+                      "MONTHLY_HOURS",
+                      "SHIFT_BASED",
+                      "ON_CALL"
+                    ]
+                  },
+                  "calculationMethod": {
+                    "default": "ALL_PAIRED_SESSIONS",
+                    "type": "string",
+                    "enum": [
+                      "FIRST_IN_LAST_OUT",
+                      "ALL_PAIRED_SESSIONS",
+                      "SCHEDULED_SHIFT",
+                      "MIN_MAX_WINDOW",
+                      "EXPLICIT_DEVICE_STATUS",
+                      "CONFIRMED_STATE_MACHINE",
+                      "FLEXIBLE_ACCUMULATION",
+                      "DAILY_REQUIRED_HOURS",
+                      "PERIOD_REQUIRED_HOURS"
+                    ]
+                  },
+                  "workingDays": {
+                    "default": [
+                      0,
+                      1,
+                      2,
+                      3,
+                      4
+                    ],
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 6
+                    }
+                  },
+                  "businessDayBoundaryLocal": {
+                    "default": "00:00",
+                    "type": "string"
+                  },
+                  "timezone": {
+                    "default": "Africa/Cairo",
+                    "type": "string"
+                  },
+                  "scheduledStartLocal": {
+                    "default": "08:00",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "scheduledEndLocal": {
+                    "default": "16:00",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "dailyRequiredSeconds": {
+                    "default": 28800,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "weeklyRequiredSeconds": {
+                    "default": null,
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "monthlyRequiredSeconds": {
+                    "default": null,
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "minDailySecondsForPresent": {
+                    "default": 3600,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "halfDayThresholdSeconds": {
+                    "default": 14400,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "maxSessionSeconds": {
+                    "default": 57600,
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 9007199254740991
+                  },
+                  "maxDailySeconds": {
+                    "default": 86400,
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 9007199254740991
+                  },
+                  "earliestCheckInBeforeSec": {
+                    "default": 7200,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "latestCheckInAfterSec": {
+                    "default": 21600,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "earlyArrivalTreatment": {
+                    "default": "CLAMP_TO_SCHEDULE",
+                    "type": "string",
+                    "enum": [
+                      "CLAMP_TO_SCHEDULE",
+                      "COUNT_AS_WORK",
+                      "OVERTIME_IF_ELIGIBLE"
+                    ]
+                  },
+                  "graceInSeconds": {
+                    "default": 900,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "deductGraceWhenLate": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "maxAcceptableLateSeconds": {
+                    "default": null,
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "convertExcessiveLateToAbsence": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "missingCheckInHandling": {
+                    "default": "KEEP_INCOMPLETE",
+                    "type": "string",
+                    "enum": [
+                      "KEEP_INCOMPLETE",
+                      "REQUIRE_MANUAL_REVIEW",
+                      "REQUEST_EMPLOYEE_CORRECTION",
+                      "REQUEST_MANAGER_APPROVAL",
+                      "ESTIMATE_FROM_SCHEDULE",
+                      "AUTO_CLOSE_SESSION"
+                    ]
+                  },
+                  "earliestCheckOutBeforeSec": {
+                    "default": 21600,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "latestCheckOutAfterSec": {
+                    "default": 21600,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "graceOutSeconds": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "earlyDepartureHandling": {
+                    "default": "DEDUCT_MISSING",
+                    "type": "string",
+                    "enum": [
+                      "DEDUCT_MISSING",
+                      "IGNORE_WITHIN_GRACE",
+                      "FLAG_EXCEPTION"
+                    ]
+                  },
+                  "lateDepartureTreatment": {
+                    "default": "OVERTIME_IF_ELIGIBLE",
+                    "type": "string",
+                    "enum": [
+                      "CLAMP_TO_SCHEDULE",
+                      "COUNT_AS_WORK",
+                      "OVERTIME_IF_ELIGIBLE"
+                    ]
+                  },
+                  "missingCheckOutHandling": {
+                    "default": "KEEP_INCOMPLETE",
+                    "type": "string",
+                    "enum": [
+                      "KEEP_INCOMPLETE",
+                      "REQUIRE_MANUAL_REVIEW",
+                      "REQUEST_EMPLOYEE_CORRECTION",
+                      "REQUEST_MANAGER_APPROVAL",
+                      "ESTIMATE_FROM_SCHEDULE",
+                      "AUTO_CLOSE_SESSION"
+                    ]
+                  },
+                  "autoCloseAfterSeconds": {
+                    "default": null,
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "absenceEvaluationDelaySeconds": {
+                    "default": 14400,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "allowUnscheduledWork": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "duplicateIntervalSeconds": {
+                    "default": 120,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "crossDeviceDuplicateDetection": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "sameDirectionOnlyDuplicate": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "workRounding": {
+                    "default": {
+                      "mode": "NONE",
+                      "intervalSeconds": 60
+                    },
+                    "type": "object",
+                    "properties": {
+                      "mode": {
+                        "default": "NONE",
+                        "type": "string",
+                        "enum": [
+                          "NONE",
+                          "NEAREST",
+                          "UP",
+                          "DOWN"
+                        ]
+                      },
+                      "intervalSeconds": {
+                        "default": 60,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "mode",
+                      "intervalSeconds"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "breaks": {
+                    "default": {
+                      "mode": "NONE",
+                      "paid": false,
+                      "durationSeconds": 0,
+                      "minSessionSecondsForAutoBreak": 18000,
+                      "minBreakSeconds": 0,
+                      "maxBreakSeconds": 7200,
+                      "windowStartLocal": null,
+                      "windowEndLocal": null,
+                      "allowMultiple": true,
+                      "missedBreakAction": "IGNORE",
+                      "requiresApproval": false
+                    },
+                    "type": "object",
+                    "properties": {
+                      "mode": {
+                        "default": "NONE",
+                        "type": "string",
+                        "enum": [
+                          "NONE",
+                          "AUTO_DEDUCT",
+                          "FIXED_WINDOW",
+                          "FLEXIBLE",
+                          "PUNCH_BASED"
+                        ]
+                      },
+                      "paid": {
+                        "default": false,
+                        "type": "boolean"
+                      },
+                      "durationSeconds": {
+                        "default": 0,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "minSessionSecondsForAutoBreak": {
+                        "default": 18000,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "minBreakSeconds": {
+                        "default": 0,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "maxBreakSeconds": {
+                        "default": 7200,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "windowStartLocal": {
+                        "default": null,
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "windowEndLocal": {
+                        "default": null,
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "allowMultiple": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "missedBreakAction": {
+                        "default": "IGNORE",
+                        "type": "string",
+                        "enum": [
+                          "IGNORE",
+                          "DEDUCT_ANYWAY",
+                          "FLAG_EXCEPTION",
+                          "REQUIRE_APPROVAL"
+                        ]
+                      },
+                      "requiresApproval": {
+                        "default": false,
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "mode",
+                      "paid",
+                      "durationSeconds",
+                      "minSessionSecondsForAutoBreak",
+                      "minBreakSeconds",
+                      "maxBreakSeconds",
+                      "windowStartLocal",
+                      "windowEndLocal",
+                      "allowMultiple",
+                      "missedBreakAction",
+                      "requiresApproval"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "overtime": {
+                    "default": {
+                      "enabled": true,
+                      "allowBeforeShift": false,
+                      "allowAfterShift": true,
+                      "dailyThresholdSeconds": null,
+                      "weeklyThresholdSeconds": null,
+                      "holidayAsOvertime": true,
+                      "weekendAsOvertime": true,
+                      "minOvertimeSeconds": 900,
+                      "maxDailyOvertimeSeconds": 28800,
+                      "requiresApproval": true,
+                      "rounding": {
+                        "mode": "NONE",
+                        "intervalSeconds": 60
+                      },
+                      "payrollCodeWeekday": "OT_REGULAR",
+                      "payrollCodeWeekend": "OT_WEEKEND",
+                      "payrollCodeHoliday": "OT_HOLIDAY",
+                      "payrollCodeNight": "OT_NIGHT"
+                    },
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "allowBeforeShift": {
+                        "default": false,
+                        "type": "boolean"
+                      },
+                      "allowAfterShift": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "dailyThresholdSeconds": {
+                        "default": null,
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "weeklyThresholdSeconds": {
+                        "default": null,
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "holidayAsOvertime": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "weekendAsOvertime": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "minOvertimeSeconds": {
+                        "default": 900,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "maxDailyOvertimeSeconds": {
+                        "default": 28800,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "requiresApproval": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "rounding": {
+                        "default": {
+                          "mode": "NONE",
+                          "intervalSeconds": 60
+                        },
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "default": "NONE",
+                            "type": "string",
+                            "enum": [
+                              "NONE",
+                              "NEAREST",
+                              "UP",
+                              "DOWN"
+                            ]
+                          },
+                          "intervalSeconds": {
+                            "default": 60,
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "mode",
+                          "intervalSeconds"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "payrollCodeWeekday": {
+                        "default": "OT_REGULAR",
+                        "type": "string"
+                      },
+                      "payrollCodeWeekend": {
+                        "default": "OT_WEEKEND",
+                        "type": "string"
+                      },
+                      "payrollCodeHoliday": {
+                        "default": "OT_HOLIDAY",
+                        "type": "string"
+                      },
+                      "payrollCodeNight": {
+                        "default": "OT_NIGHT",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "enabled",
+                      "allowBeforeShift",
+                      "allowAfterShift",
+                      "dailyThresholdSeconds",
+                      "weeklyThresholdSeconds",
+                      "holidayAsOvertime",
+                      "weekendAsOvertime",
+                      "minOvertimeSeconds",
+                      "maxDailyOvertimeSeconds",
+                      "requiresApproval",
+                      "rounding",
+                      "payrollCodeWeekday",
+                      "payrollCodeWeekend",
+                      "payrollCodeHoliday",
+                      "payrollCodeNight"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "excludeUnapprovedEstimatesFromPayroll": {
+                    "default": true,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "attendanceType",
+                  "calculationMethod",
+                  "workingDays",
+                  "businessDayBoundaryLocal",
+                  "timezone",
+                  "scheduledStartLocal",
+                  "scheduledEndLocal",
+                  "dailyRequiredSeconds",
+                  "weeklyRequiredSeconds",
+                  "monthlyRequiredSeconds",
+                  "minDailySecondsForPresent",
+                  "halfDayThresholdSeconds",
+                  "maxSessionSeconds",
+                  "maxDailySeconds",
+                  "earliestCheckInBeforeSec",
+                  "latestCheckInAfterSec",
+                  "earlyArrivalTreatment",
+                  "graceInSeconds",
+                  "deductGraceWhenLate",
+                  "maxAcceptableLateSeconds",
+                  "convertExcessiveLateToAbsence",
+                  "missingCheckInHandling",
+                  "earliestCheckOutBeforeSec",
+                  "latestCheckOutAfterSec",
+                  "graceOutSeconds",
+                  "earlyDepartureHandling",
+                  "lateDepartureTreatment",
+                  "missingCheckOutHandling",
+                  "autoCloseAfterSeconds",
+                  "absenceEvaluationDelaySeconds",
+                  "allowUnscheduledWork",
+                  "duplicateIntervalSeconds",
+                  "crossDeviceDuplicateDetection",
+                  "sameDirectionOnlyDuplicate",
+                  "workRounding",
+                  "breaks",
+                  "overtime",
+                  "excludeUnapprovedEstimatesFromPayroll"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "label",
+              "config"
+            ],
+            "additionalProperties": false
+          },
+          "policyB": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "default": "Policy B",
+                "type": "string"
+              },
+              "config": {
+                "type": "object",
+                "properties": {
+                  "attendanceType": {
+                    "default": "SHIFT_BASED",
+                    "type": "string",
+                    "enum": [
+                      "FIXED",
+                      "FLEXIBLE",
+                      "OPEN",
+                      "HOURLY",
+                      "DAILY",
+                      "WEEKLY_HOURS",
+                      "MONTHLY_HOURS",
+                      "SHIFT_BASED",
+                      "ON_CALL"
+                    ]
+                  },
+                  "calculationMethod": {
+                    "default": "ALL_PAIRED_SESSIONS",
+                    "type": "string",
+                    "enum": [
+                      "FIRST_IN_LAST_OUT",
+                      "ALL_PAIRED_SESSIONS",
+                      "SCHEDULED_SHIFT",
+                      "MIN_MAX_WINDOW",
+                      "EXPLICIT_DEVICE_STATUS",
+                      "CONFIRMED_STATE_MACHINE",
+                      "FLEXIBLE_ACCUMULATION",
+                      "DAILY_REQUIRED_HOURS",
+                      "PERIOD_REQUIRED_HOURS"
+                    ]
+                  },
+                  "workingDays": {
+                    "default": [
+                      0,
+                      1,
+                      2,
+                      3,
+                      4
+                    ],
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 6
+                    }
+                  },
+                  "businessDayBoundaryLocal": {
+                    "default": "00:00",
+                    "type": "string"
+                  },
+                  "timezone": {
+                    "default": "Africa/Cairo",
+                    "type": "string"
+                  },
+                  "scheduledStartLocal": {
+                    "default": "08:00",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "scheduledEndLocal": {
+                    "default": "16:00",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "dailyRequiredSeconds": {
+                    "default": 28800,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "weeklyRequiredSeconds": {
+                    "default": null,
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "monthlyRequiredSeconds": {
+                    "default": null,
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "minDailySecondsForPresent": {
+                    "default": 3600,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "halfDayThresholdSeconds": {
+                    "default": 14400,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "maxSessionSeconds": {
+                    "default": 57600,
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 9007199254740991
+                  },
+                  "maxDailySeconds": {
+                    "default": 86400,
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 9007199254740991
+                  },
+                  "earliestCheckInBeforeSec": {
+                    "default": 7200,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "latestCheckInAfterSec": {
+                    "default": 21600,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "earlyArrivalTreatment": {
+                    "default": "CLAMP_TO_SCHEDULE",
+                    "type": "string",
+                    "enum": [
+                      "CLAMP_TO_SCHEDULE",
+                      "COUNT_AS_WORK",
+                      "OVERTIME_IF_ELIGIBLE"
+                    ]
+                  },
+                  "graceInSeconds": {
+                    "default": 900,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "deductGraceWhenLate": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "maxAcceptableLateSeconds": {
+                    "default": null,
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "convertExcessiveLateToAbsence": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "missingCheckInHandling": {
+                    "default": "KEEP_INCOMPLETE",
+                    "type": "string",
+                    "enum": [
+                      "KEEP_INCOMPLETE",
+                      "REQUIRE_MANUAL_REVIEW",
+                      "REQUEST_EMPLOYEE_CORRECTION",
+                      "REQUEST_MANAGER_APPROVAL",
+                      "ESTIMATE_FROM_SCHEDULE",
+                      "AUTO_CLOSE_SESSION"
+                    ]
+                  },
+                  "earliestCheckOutBeforeSec": {
+                    "default": 21600,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "latestCheckOutAfterSec": {
+                    "default": 21600,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "graceOutSeconds": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "earlyDepartureHandling": {
+                    "default": "DEDUCT_MISSING",
+                    "type": "string",
+                    "enum": [
+                      "DEDUCT_MISSING",
+                      "IGNORE_WITHIN_GRACE",
+                      "FLAG_EXCEPTION"
+                    ]
+                  },
+                  "lateDepartureTreatment": {
+                    "default": "OVERTIME_IF_ELIGIBLE",
+                    "type": "string",
+                    "enum": [
+                      "CLAMP_TO_SCHEDULE",
+                      "COUNT_AS_WORK",
+                      "OVERTIME_IF_ELIGIBLE"
+                    ]
+                  },
+                  "missingCheckOutHandling": {
+                    "default": "KEEP_INCOMPLETE",
+                    "type": "string",
+                    "enum": [
+                      "KEEP_INCOMPLETE",
+                      "REQUIRE_MANUAL_REVIEW",
+                      "REQUEST_EMPLOYEE_CORRECTION",
+                      "REQUEST_MANAGER_APPROVAL",
+                      "ESTIMATE_FROM_SCHEDULE",
+                      "AUTO_CLOSE_SESSION"
+                    ]
+                  },
+                  "autoCloseAfterSeconds": {
+                    "default": null,
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "absenceEvaluationDelaySeconds": {
+                    "default": 14400,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "allowUnscheduledWork": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "duplicateIntervalSeconds": {
+                    "default": 120,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "crossDeviceDuplicateDetection": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "sameDirectionOnlyDuplicate": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "workRounding": {
+                    "default": {
+                      "mode": "NONE",
+                      "intervalSeconds": 60
+                    },
+                    "type": "object",
+                    "properties": {
+                      "mode": {
+                        "default": "NONE",
+                        "type": "string",
+                        "enum": [
+                          "NONE",
+                          "NEAREST",
+                          "UP",
+                          "DOWN"
+                        ]
+                      },
+                      "intervalSeconds": {
+                        "default": 60,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "mode",
+                      "intervalSeconds"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "breaks": {
+                    "default": {
+                      "mode": "NONE",
+                      "paid": false,
+                      "durationSeconds": 0,
+                      "minSessionSecondsForAutoBreak": 18000,
+                      "minBreakSeconds": 0,
+                      "maxBreakSeconds": 7200,
+                      "windowStartLocal": null,
+                      "windowEndLocal": null,
+                      "allowMultiple": true,
+                      "missedBreakAction": "IGNORE",
+                      "requiresApproval": false
+                    },
+                    "type": "object",
+                    "properties": {
+                      "mode": {
+                        "default": "NONE",
+                        "type": "string",
+                        "enum": [
+                          "NONE",
+                          "AUTO_DEDUCT",
+                          "FIXED_WINDOW",
+                          "FLEXIBLE",
+                          "PUNCH_BASED"
+                        ]
+                      },
+                      "paid": {
+                        "default": false,
+                        "type": "boolean"
+                      },
+                      "durationSeconds": {
+                        "default": 0,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "minSessionSecondsForAutoBreak": {
+                        "default": 18000,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "minBreakSeconds": {
+                        "default": 0,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "maxBreakSeconds": {
+                        "default": 7200,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "windowStartLocal": {
+                        "default": null,
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "windowEndLocal": {
+                        "default": null,
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "allowMultiple": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "missedBreakAction": {
+                        "default": "IGNORE",
+                        "type": "string",
+                        "enum": [
+                          "IGNORE",
+                          "DEDUCT_ANYWAY",
+                          "FLAG_EXCEPTION",
+                          "REQUIRE_APPROVAL"
+                        ]
+                      },
+                      "requiresApproval": {
+                        "default": false,
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "mode",
+                      "paid",
+                      "durationSeconds",
+                      "minSessionSecondsForAutoBreak",
+                      "minBreakSeconds",
+                      "maxBreakSeconds",
+                      "windowStartLocal",
+                      "windowEndLocal",
+                      "allowMultiple",
+                      "missedBreakAction",
+                      "requiresApproval"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "overtime": {
+                    "default": {
+                      "enabled": true,
+                      "allowBeforeShift": false,
+                      "allowAfterShift": true,
+                      "dailyThresholdSeconds": null,
+                      "weeklyThresholdSeconds": null,
+                      "holidayAsOvertime": true,
+                      "weekendAsOvertime": true,
+                      "minOvertimeSeconds": 900,
+                      "maxDailyOvertimeSeconds": 28800,
+                      "requiresApproval": true,
+                      "rounding": {
+                        "mode": "NONE",
+                        "intervalSeconds": 60
+                      },
+                      "payrollCodeWeekday": "OT_REGULAR",
+                      "payrollCodeWeekend": "OT_WEEKEND",
+                      "payrollCodeHoliday": "OT_HOLIDAY",
+                      "payrollCodeNight": "OT_NIGHT"
+                    },
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "allowBeforeShift": {
+                        "default": false,
+                        "type": "boolean"
+                      },
+                      "allowAfterShift": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "dailyThresholdSeconds": {
+                        "default": null,
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "weeklyThresholdSeconds": {
+                        "default": null,
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "holidayAsOvertime": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "weekendAsOvertime": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "minOvertimeSeconds": {
+                        "default": 900,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "maxDailyOvertimeSeconds": {
+                        "default": 28800,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "requiresApproval": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "rounding": {
+                        "default": {
+                          "mode": "NONE",
+                          "intervalSeconds": 60
+                        },
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "default": "NONE",
+                            "type": "string",
+                            "enum": [
+                              "NONE",
+                              "NEAREST",
+                              "UP",
+                              "DOWN"
+                            ]
+                          },
+                          "intervalSeconds": {
+                            "default": 60,
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "mode",
+                          "intervalSeconds"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "payrollCodeWeekday": {
+                        "default": "OT_REGULAR",
+                        "type": "string"
+                      },
+                      "payrollCodeWeekend": {
+                        "default": "OT_WEEKEND",
+                        "type": "string"
+                      },
+                      "payrollCodeHoliday": {
+                        "default": "OT_HOLIDAY",
+                        "type": "string"
+                      },
+                      "payrollCodeNight": {
+                        "default": "OT_NIGHT",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "enabled",
+                      "allowBeforeShift",
+                      "allowAfterShift",
+                      "dailyThresholdSeconds",
+                      "weeklyThresholdSeconds",
+                      "holidayAsOvertime",
+                      "weekendAsOvertime",
+                      "minOvertimeSeconds",
+                      "maxDailyOvertimeSeconds",
+                      "requiresApproval",
+                      "rounding",
+                      "payrollCodeWeekday",
+                      "payrollCodeWeekend",
+                      "payrollCodeHoliday",
+                      "payrollCodeNight"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "excludeUnapprovedEstimatesFromPayroll": {
+                    "default": true,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "attendanceType",
+                  "calculationMethod",
+                  "workingDays",
+                  "businessDayBoundaryLocal",
+                  "timezone",
+                  "scheduledStartLocal",
+                  "scheduledEndLocal",
+                  "dailyRequiredSeconds",
+                  "weeklyRequiredSeconds",
+                  "monthlyRequiredSeconds",
+                  "minDailySecondsForPresent",
+                  "halfDayThresholdSeconds",
+                  "maxSessionSeconds",
+                  "maxDailySeconds",
+                  "earliestCheckInBeforeSec",
+                  "latestCheckInAfterSec",
+                  "earlyArrivalTreatment",
+                  "graceInSeconds",
+                  "deductGraceWhenLate",
+                  "maxAcceptableLateSeconds",
+                  "convertExcessiveLateToAbsence",
+                  "missingCheckInHandling",
+                  "earliestCheckOutBeforeSec",
+                  "latestCheckOutAfterSec",
+                  "graceOutSeconds",
+                  "earlyDepartureHandling",
+                  "lateDepartureTreatment",
+                  "missingCheckOutHandling",
+                  "autoCloseAfterSeconds",
+                  "absenceEvaluationDelaySeconds",
+                  "allowUnscheduledWork",
+                  "duplicateIntervalSeconds",
+                  "crossDeviceDuplicateDetection",
+                  "sameDirectionOnlyDuplicate",
+                  "workRounding",
+                  "breaks",
+                  "overtime",
+                  "excludeUnapprovedEstimatesFromPayroll"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "label",
+              "config"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "timezone",
+          "dateFrom",
+          "dateTo",
+          "completeness",
+          "employee",
+          "devices",
+          "punches",
+          "shifts",
+          "holidays",
+          "leaves",
+          "policyA"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "System & PostgreSQL liveness check",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/organizations": {
+      "get": {
+        "tags": [
+          "Organization"
+        ],
+        "summary": "List organizations, branches, departments, teams & job titles",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Organization"
+        ],
+        "summary": "Create or update organization profile",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/branches": {
+      "get": {
+        "tags": [
+          "Organization"
+        ],
+        "summary": "List branches within authorized scope",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Organization"
+        ],
+        "summary": "Create or update branch",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/departments": {
+      "get": {
+        "tags": [
+          "Organization"
+        ],
+        "summary": "List departments, teams, groups & job titles",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Organization"
+        ],
+        "summary": "Manage departments, teams, groups & job titles",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/employees": {
+      "get": {
+        "tags": [
+          "Employees"
+        ],
+        "summary": "List employees with scoped RBAC filtering",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Employees"
+        ],
+        "summary": "Create standalone employee or update attendance-owned fields",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/employees/{id}": {
+      "get": {
+        "tags": [
+          "Employees"
+        ],
+        "summary": "Get full 15-tab employee workforce profile",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/employees/import-export": {
+      "post": {
+        "tags": [
+          "Employees"
+        ],
+        "summary": "Bulk CSV/XLSX employee import & export",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mappings": {
+      "get": {
+        "tags": [
+          "Biometric"
+        ],
+        "summary": "List effective-dated employee biometric PIN mappings",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Biometric"
+        ],
+        "summary": "Create or close non-overlapping biometric PIN mapping",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices": {
+      "get": {
+        "tags": [
+          "Biometric"
+        ],
+        "summary": "List registered biometric devices & capability summaries",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Biometric"
+        ],
+        "summary": "Register or update biometric device & configuration version",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/{id}": {
+      "get": {
+        "tags": [
+          "Biometric"
+        ],
+        "summary": "Get 13-tab device details, capabilities, commands & diagnostics",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/device-commands": {
+      "post": {
+        "tags": [
+          "Biometric"
+        ],
+        "summary": "Enqueue capability-checked physical device command",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rules": {
+      "get": {
+        "tags": [
+          "RuleEngine"
+        ],
+        "summary": "List 10-stage rules, versions, assignments & templates",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "RuleEngine"
+        ],
+        "summary": "Create, version, activate, or assign 10-stage deterministic rule",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/policies": {
+      "get": {
+        "tags": [
+          "Workforce"
+        ],
+        "summary": "List attendance, break & overtime policies",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Workforce"
+        ],
+        "summary": "Create, version, activate & assign attendance policy",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/shifts": {
+      "get": {
+        "tags": [
+          "Workforce"
+        ],
+        "summary": "List shift templates, roster assignments & rotating patterns",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Workforce"
+        ],
+        "summary": "Create shift templates, assign rosters & publish schedules",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/calendars": {
+      "get": {
+        "tags": [
+          "Workforce"
+        ],
+        "summary": "List working calendars, holidays & employee leaves",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Workforce"
+        ],
+        "summary": "Manage working calendars, holidays, leaves & temporary overrides",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sources": {
+      "get": {
+        "tags": [
+          "Sources"
+        ],
+        "summary": "Get exclusive Source Manager status, history & reconciliation runs",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Sources"
+        ],
+        "summary": "Configure source adapter or execute exclusive source cutover",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ingest/zkbio": {
+      "post": {
+        "tags": [
+          "Sources"
+        ],
+        "summary": "Signed HMAC upload endpoint for ZKBio Time local SQLite agent",
+        "security": [
+          {
+            "hmacWebhook": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/iclock/{endpoint}": {
+      "get": {
+        "tags": [
+          "Sources"
+        ],
+        "summary": "ZKTeco ADMS Push protocol gateway (cdata, getrequest, devicecmd, ping)",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Sources"
+        ],
+        "summary": "ZKTeco ADMS Push transaction & command acknowledgement ingestion",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/imports": {
+      "get": {
+        "tags": [
+          "Sources"
+        ],
+        "summary": "List manual attendance file import batches & templates",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Sources"
+        ],
+        "summary": "Upload, preview, confirm, or reverse manual attendance file import",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/coverage": {
+      "get": {
+        "tags": [
+          "Coverage"
+        ],
+        "summary": "Inspect data coverage calendar, missing windows & readiness",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Coverage"
+        ],
+        "summary": "Confirm verified data coverage or authorize exceptional override",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/attendance": {
+      "get": {
+        "tags": [
+          "Attendance"
+        ],
+        "summary": "Query daily, weekly, monthly matrix, statements, sessions & explanations",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/raw-events": {
+      "get": {
+        "tags": [
+          "Attendance"
+        ],
+        "summary": "Inspect immutable raw biometric transactions & duplicate links",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Attendance"
+        ],
+        "summary": "Exclude/include raw event interpretation with mandatory audit reason",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exceptions": {
+      "get": {
+        "tags": [
+          "Workflows"
+        ],
+        "summary": "List attendance exceptions, manual adjustments & approval requests",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Workflows"
+        ],
+        "summary": "Resolve exceptions, submit manual corrections, or decide multi-level approvals",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/recalculation": {
+      "get": {
+        "tags": [
+          "Workflows"
+        ],
+        "summary": "List recalculation runs, attendance periods & payroll readiness",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Workflows"
+        ],
+        "summary": "Preview/execute/rollback recalculation or close/lock/reopen attendance period",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/webhooks/hospital-hr": {
+      "post": {
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Signed HMAC webhook receiver for Laravel Hospital HR events (v1)",
+        "security": [
+          {
+            "hmacWebhook": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/integrations": {
+      "get": {
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Inspect Hospital HR mappings, Payroll export batches, credentials & outbox",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Sync HR directory, rotate API credentials, or export approved payroll batch",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reports": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "List all report families (including 12 governance reports) or run preview",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Execute report export in PDF, XLSX, CSV, JSON, DAT, or HTML",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard": {
+      "get": {
+        "tags": [
+          "Overview"
+        ],
+        "summary": "Get cached executive dashboard KPIs, live presence & notifications",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events/stream": {
+      "get": {
+        "tags": [
+          "Overview"
+        ],
+        "summary": "Optional bounded Server-Sent Events (SSE) live stream",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/setup": {
+      "get": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "Get 17-step initial Setup Wizard status & pre-flight verification",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "Mark setup step or activate production attendance processing",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/simulator": {
+      "get": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "Get Rule Simulator presets including §32 benchmark scenario",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "Run pure in-memory Rule Simulator & side-by-side Policy A vs B comparison",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/resources": {
+      "get": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "Get System Resources & Cost Control telemetry, profiles & settings",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "Preview/apply performance profiles, update settings, or pause device acquisition",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users": {
+      "get": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "List users, 12+ roles, permissions catalog & active sessions",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "Create admin-controlled user, assign scoped roles, or revoke sessions",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/operations": {
+      "get": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "Inspect immutable hash-chained audit logs, queues/DLQ, backups & retention",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "Verify audit hash chain, redrive DLQ, run pg_dump backup/restore, or run retention",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiEnvelopeOk"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "app": {
+    "title": "Waly Al Ahd — Workforce & Biometric Management",
+    "subtitle": "Waly Al Ahd Hospital",
+    "sourceMode": "Active Data Source",
+    "profile": "Performance Profile",
+    "logout": "Sign Out",
+    "login": "Sign In",
+    "switchLang": "العربية",
+    "searchPlaceholder": "Quick search employees, devices, pages..."
+  },
+  "nav": {
+    "overview": "Overview",
+    "organization": "Organization",
+    "employees": "Employees",
+    "biometric": "Biometric Management",
+    "sources": "Data Sources & Coverage",
+    "workforce": "Workforce & Schedules",
+    "attendance": "Attendance Management",
+    "processing": "Processing & Workflows",
+    "reports": "Reports & Analytics",
+    "integrations": "Integrations",
+    "administration": "Administration & Resources"
+  }
+}
