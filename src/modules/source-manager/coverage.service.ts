@@ -6,7 +6,11 @@ import { evaluateWindowCompleteness } from "@/modules/attendance-engine/engine";
 import { processEmployeeAttendanceWindow } from "@/modules/attendance-engine/processor.service";
 import { assertPermission, type AuthenticatedActor } from "@/security/rbac";
 import { ENGINE_VERSION } from "@/shared/contracts/attendance";
-import { enumerateDatesInclusive, localDateAndHhMmToUtc } from "@/shared/time/timezone";
+import {
+  enumerateDatesInclusive,
+  localDateRangeToHalfOpenUtc,
+  localDateToHalfOpenUtc,
+} from "@/shared/time/timezone";
 
 // =============================================================================
 // §08 & §23.1 Data Coverage Management, Completeness Confirmation & Payroll Gate
@@ -60,15 +64,19 @@ export async function getCoverageCalendar(params: {
   }));
 
   const dailyCoverage = dates.map((ymd) => {
-    const startMs = localDateAndHhMmToUtc(ymd, boundary, tz).getTime();
-    const endMs = startMs + 86_400_000;
+    const { startUtc, endUtc } = localDateToHalfOpenUtc(ymd, tz, boundary);
     const completeness = evaluateWindowCompleteness(
       windows,
-      startMs,
-      endMs,
+      startUtc.getTime(),
+      endUtc.getTime(),
       params.branchId ?? null,
     );
-    return { date: ymd, completeness };
+    return {
+      date: ymd,
+      completeness,
+      rangeStartUtc: startUtc.toISOString(),
+      rangeEndUtc: endUtc.toISOString(),
+    };
   });
 
   const missingPeriods = dailyCoverage.filter(
@@ -111,9 +119,11 @@ export async function confirmDataCoverageCompleteness(
   const tz = org?.timezone ?? "Africa/Cairo";
   const boundary = org?.businessDayBoundary ?? "00:00";
 
-  const rangeStart = localDateAndHhMmToUtc(input.dateFrom, boundary, tz);
-  const rangeEnd = new Date(
-    localDateAndHhMmToUtc(input.dateTo, boundary, tz).getTime() + 86_400_000,
+  const { startUtc: rangeStart, endUtc: rangeEnd } = localDateRangeToHalfOpenUtc(
+    input.dateFrom,
+    input.dateTo,
+    tz,
+    boundary,
   );
 
   const active = await prisma.activeSourceConfiguration.findUnique({

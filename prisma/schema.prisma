@@ -41,6 +41,27 @@ enum SourceKind {
   MANUAL_FILE_IMPORT
   MANUAL_CORRECTION
   SIMULATION
+  LEGACY_MIGRATION
+}
+
+enum RosterCellType {
+  SCHEDULED_SHIFT
+  DAY_OFF
+  LEAVE
+  FLEXIBLE_DAY
+}
+
+enum WorkArrangementMode {
+  SCHEDULED_ROSTER
+  FLEXIBLE
+  OPEN
+}
+
+enum LegacyApprovalProtectionState {
+  VERIFIED_LOCKED
+  LEGACY_UNVERIFIED
+  REVIEWED_UNLOCKED
+  REPLACED_BY_APPROVED_RECALC
 }
 
 enum SourceRuntimeState {
@@ -794,6 +815,12 @@ model Employee {
   origin            EmployeeOrigin @default(STANDALONE)
   hrOwnedFields     String[] // fields locked because HR is authoritative
   // attendance-owned
+  workMode          WorkArrangementMode @default(SCHEDULED_ROSTER)
+  rosterGroupId     String?  @db.Uuid
+  scheduleEffectiveFrom DateTime? @db.Date
+  requiredDailySeconds  Int?
+  requiredWeeklySeconds Int?
+  requiredMonthlySeconds Int?
   attendanceNotes   String?
   calendarId        String?  @db.Uuid
   hrEventVersion    BigInt?  // last applied HR event_version (ordering)
@@ -809,12 +836,61 @@ model Employee {
   statusHistory  EmployeeStatusHistory[]
   orgAssignments EmployeeOrgAssignment[]
   externalIdentities EmployeeExternalIdentity[]
+  workArrangements EmployeeWorkArrangement[]
 
   @@unique([organizationId, employeeCode])
   @@unique([organizationId, hospitalStaffId])
   @@index([organizationId, isActive, departmentId])
+  @@index([organizationId, workMode])
+  @@index([rosterGroupId])
   @@index([branchId])
   @@map("employees")
+}
+
+model RosterGroup {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  organizationId String          @db.Uuid
+  branchId       String?         @db.Uuid
+  departmentId   String?         @db.Uuid
+  code           String
+  nameEn         String
+  nameAr         String
+  color          String          @default("#0f766e")
+  description    String?
+  externalId     String?
+  status         LifecycleStatus @default(ACTIVE)
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime        @updatedAt @db.Timestamptz(3)
+
+  @@unique([organizationId, code])
+  @@unique([organizationId, externalId])
+  @@index([organizationId, status])
+  @@map("roster_groups")
+}
+
+model EmployeeWorkArrangement {
+  id                     String              @id @default(uuid(7)) @db.Uuid
+  organizationId         String              @db.Uuid
+  employeeId             String              @db.Uuid
+  workMode               WorkArrangementMode
+  policyId               String?             @db.Uuid
+  rosterGroupId          String?             @db.Uuid
+  calendarId             String?             @db.Uuid
+  requiredDailySeconds   Int?
+  requiredWeeklySeconds  Int?
+  requiredMonthlySeconds Int?
+  effectiveFrom          DateTime            @db.Date
+  effectiveTo            DateTime?           @db.Date
+  reason                 String?
+  source                 String              @default("MANUAL")
+  createdBy              String?
+  createdAt              DateTime            @default(now()) @db.Timestamptz(3)
+
+  employee Employee @relation(fields: [employeeId], references: [id])
+
+  @@index([employeeId, effectiveFrom])
+  @@index([organizationId, workMode])
+  @@map("employee_work_arrangements")
 }
 
 model EmployeeExternalIdentity {
@@ -1573,6 +1649,9 @@ model RawPunchEvent {
   payload             Json
   importBatchId       String?        @db.Uuid
   importRowIdentity   String?
+  legacyMigrationBatchId String?     @db.Uuid
+  legacySourceTable   String?
+  legacySourceId      String?
   agentId             String?        @db.Uuid
   syncRunId           String?        @db.Uuid
   fingerprint         String         // sha256(deviceKey|pin|occurredAt|rawStatus)
@@ -1795,14 +1874,18 @@ model ShiftTemplate {
   name           String
   nameAr         String?
   color          String   @default("#059669")
+  notes          String?
+  externalId     String?
   currentVersion Int      @default(0)
   status         LifecycleStatus @default(ACTIVE)
+  archivedAt     DateTime? @db.Timestamptz(3)
   createdAt      DateTime @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @db.Timestamptz(3)
 
   versions ShiftTemplateVersion[]
 
   @@unique([organizationId, code])
+  @@unique([organizationId, externalId])
   @@map("shift_templates")
 }
 
@@ -1826,6 +1909,7 @@ model ShiftTemplateVersion {
   policyId        String?   @db.Uuid
   eligibility     Json?
   config          Json?
+  notes           String?
   effectiveFrom   DateTime  @db.Date
   effectiveTo     DateTime? @db.Date
   createdBy       String?
@@ -1837,30 +1921,42 @@ model ShiftTemplateVersion {
   @@map("shift_template_versions")
 }
 
-/// Consolidates shift_instances + roster_assignments: a concrete scheduled shift
-/// for an employee on a business date with resolved UTC window.
+/// Consolidates shift_instances + roster_assignments: an explicit scheduled cell
+/// (timed shift, day off, leave, or flexible workday) for an employee on a business date.
 model RosterAssignment {
   id             String         @id @default(uuid(7)) @db.Uuid
   organizationId String         @db.Uuid
   employeeId     String         @db.Uuid
   businessDate   DateTime       @db.Date
+  cellType       RosterCellType @default(SCHEDULED_SHIFT)
   shiftTemplateVersionId String? @db.Uuid
   shiftCode      String?
-  startAt        DateTime       @db.Timestamptz(3)
-  endAt          DateTime       @db.Timestamptz(3)
-  requiredSeconds Int
+  startAt        DateTime?      @db.Timestamptz(3)
+  endAt          DateTime?      @db.Timestamptz(3)
+  customStartLocal String?
+  customEndLocal   String?
+  isCustomHours  Boolean        @default(false)
+  requiredSeconds Int           @default(0)
   kind           String         @default("REGULAR") // REGULAR | ON_CALL | EMERGENCY | OVERTIME
   status         ScheduleStatus @default(DRAFT)
+  isParallel     Boolean        @default(false)
+  parentAssignmentId String?    @db.Uuid
   overlapAuthorized Boolean     @default(false)
   overlapReason  String?
+  leaveId        String?        @db.Uuid
+  leaveTypeId    String?        @db.Uuid
+  rosterGroupId  String?        @db.Uuid
   publishedAt    DateTime?      @db.Timestamptz(3)
   publishedBy    String?
   note           String?
   batchId        String?        @db.Uuid
+  legacySourceTable String?
+  legacySourceId    String?
   createdBy      String?
   createdAt      DateTime       @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime       @updatedAt @db.Timestamptz(3)
 
+  @@index([employeeId, businessDate])
   @@index([employeeId, startAt])
   @@index([organizationId, businessDate])
   @@map("roster_assignments")
@@ -2593,4 +2689,225 @@ model SetupState {
   updatedAt   DateTime @updatedAt @db.Timestamptz(3)
 
   @@map("setup_state")
+}
+
+// -----------------------------------------------------------------------------
+// HOSPITAL HR CONNECTION & LEGACY DATA MIGRATION ARCHIVE (§02, §10-§18)
+// -----------------------------------------------------------------------------
+
+model HospitalHrConnection {
+  id                       String    @id @default(uuid(7)) @db.Uuid
+  organizationId           String    @unique @db.Uuid
+  apiBaseUrl               String?
+  authHeaderName           String    @default("Authorization")
+  apiKeyEncrypted          String?
+  apiKeyFingerprint        String?
+  webhookSecretEncrypted   String?
+  webhookSecretFingerprint String?
+  syncBranches             Boolean   @default(true)
+  syncDepartments          Boolean   @default(true)
+  syncJobTitles            Boolean   @default(true)
+  enabled                  Boolean   @default(false)
+  lastTestedAt             DateTime? @db.Timestamptz(3)
+  lastTestStatus           String?
+  lastTestMessage          String?
+  lastSyncAt               DateTime? @db.Timestamptz(3)
+  lastSyncSummary          Json?
+  updatedBy                String?
+  createdAt                DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt                DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@map("hospital_hr_connections")
+}
+
+model HrSyncConflict {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  organizationId     String    @db.Uuid
+  syncRunId          String?   @db.Uuid
+  hospitalStaffId    String
+  employeeCode       String
+  existingEmployeeId String?   @db.Uuid
+  incomingPayload    Json
+  conflictKind       String    // CODE_COLLISION | MISSING_DEPARTMENT | INVALID_IDENTITY | DUPLICATE_EXTERNAL_ID
+  status             String    @default("OPEN") // OPEN | LINKED | OVERWRITTEN | IGNORED
+  resolutionNote     String?
+  resolvedBy         String?
+  resolvedAt         DateTime? @db.Timestamptz(3)
+  createdAt          DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([organizationId, status])
+  @@map("hr_sync_conflicts")
+}
+
+model LegacyMigrationBatch {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  organizationId     String    @db.Uuid
+  packageName        String
+  packageVersion     String    @default("1.0")
+  packageChecksum    String    // sha256 manifest digest
+  sourceMode         String    @default("EXPORT_PACKAGE") // EXPORT_PACKAGE | EXTERNAL_API
+  storagePath        String?
+  dateFrom           DateTime? @db.Date
+  dateTo             DateTime? @db.Date
+  isCompleteHistory  Boolean   @default(false)
+  currentStage       Int       @default(1) // 1..17
+  stageStatus        String    @default("DRAFT") // DRAFT | VALIDATED | PREVIEWED | RUNNING | RECONCILED | APPROVED | FAILED | ROLLED_BACK
+  status             RunStatus @default(QUEUED)
+  manifest           Json?
+  previewSummary     Json?
+  mappingConfig      Json?
+  checkpoint         Json?     // resumable stage/cursor state
+  stats              Json?
+  errorMessage       String?
+  approvedBy         String?
+  approvedAt         DateTime? @db.Timestamptz(3)
+  rolledBackBy       String?
+  rolledBackAt       DateTime? @db.Timestamptz(3)
+  rollbackReason     String?
+  createdBy          String?
+  createdAt          DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime  @updatedAt @db.Timestamptz(3)
+
+  items     LegacyMigrationItem[]
+  conflicts LegacyMigrationConflict[]
+  snapshots LegacyAttendanceSnapshot[]
+  report    LegacyReconciliationReport?
+
+  @@index([organizationId, createdAt])
+  @@index([packageChecksum])
+  @@map("legacy_migration_batches")
+}
+
+model LegacyMigrationItem {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  batchId        String   @db.Uuid
+  organizationId String   @db.Uuid
+  stage          Int
+  legacyTable    String
+  legacyId       String
+  entityKind     String
+  targetId       String?
+  status         String   // CREATED | MAPPED_EXISTING | SKIPPED_DUPLICATE | REJECTED | ROLLED_BACK
+  wasCreated     Boolean  @default(false)
+  reason         String?
+  payloadHash    String
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  batch LegacyMigrationBatch @relation(fields: [batchId], references: [id])
+
+  @@unique([batchId, legacyTable, legacyId])
+  @@index([organizationId, legacyTable, legacyId])
+  @@map("legacy_migration_items")
+}
+
+model LegacyEntityMapping {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  organizationId    String   @db.Uuid
+  batchId           String   @db.Uuid
+  legacyTable       String
+  legacyId          String
+  targetEntity      String
+  targetId          String
+  verificationState String   @default("VERIFIED") // VERIFIED | CANDIDATE_PIN | UNVERIFIED
+  metadata          Json?
+  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([organizationId, legacyTable, legacyId])
+  @@index([organizationId, targetEntity, targetId])
+  @@map("legacy_entity_mappings")
+}
+
+/// Immutable Layer B archive of historical calculated results from legacy
+/// `attendance_records` and `attendance_logs`. Original fields are protected
+/// by database immutability trigger.
+model LegacyAttendanceSnapshot {
+  id                            String                        @id @default(uuid(7)) @db.Uuid
+  organizationId                String                        @db.Uuid
+  batchId                       String                        @db.Uuid
+  employeeId                    String?                       @db.Uuid
+  legacyEmployeeId              String
+  legacyEmployeeCode            String?
+  legacySourceTable             String                        // attendance_records | attendance_logs | RECONCILED_MERGED
+  legacyRowId                   String
+  secondaryLegacyRowId          String?
+  deviceId                      String?                       @db.Uuid
+  legacyDeviceId                String?
+  businessDate                  DateTime                      @db.Date
+  originalCheckIn               DateTime?                     @db.Timestamptz(3)
+  originalCheckOut              DateTime?                     @db.Timestamptz(3)
+  originalScheduledStart        String?
+  originalScheduledEnd          String?
+  originalStatus                String
+  mappedStatus                  AttendanceStatus?
+  originalRequiredSeconds       Int                           @default(0)
+  originalWorkedSeconds         Int                           @default(0)
+  originalOvertimeSeconds       Int                           @default(0)
+  originalLateSeconds           Int                           @default(0)
+  originalEarlyDepartureSeconds Int                           @default(0)
+  isManualCorrection            Boolean                       @default(false)
+  manualCorrectionReason        String?
+  isDeletedOrCancelled          Boolean                       @default(false)
+  legacyPayrollFinalized        Boolean                       @default(false)
+  approvalEvidence              Json?
+  approvalProtectionState       LegacyApprovalProtectionState @default(LEGACY_UNVERIFIED)
+  originalAuditMeta             Json?
+  originalPayload               Json
+  reconciledOverlapNote         String?
+  latestPreviewDiff             Json?
+  latestPreviewAt               DateTime?                     @db.Timestamptz(3)
+  approvedReplacementResultId   String?                       @db.Uuid
+  reviewedBy                    String?
+  reviewedAt                    DateTime?                     @db.Timestamptz(3)
+  reviewNote                    String?
+  createdAt                     DateTime                      @default(now()) @db.Timestamptz(3)
+
+  batch LegacyMigrationBatch @relation(fields: [batchId], references: [id])
+
+  @@unique([organizationId, legacySourceTable, legacyRowId])
+  @@index([employeeId, businessDate])
+  @@index([organizationId, businessDate])
+  @@map("legacy_attendance_snapshots")
+}
+
+model LegacyMigrationConflict {
+  id             String            @id @default(uuid(7)) @db.Uuid
+  organizationId String            @db.Uuid
+  batchId        String            @db.Uuid
+  conflictType   String            // UNMAPPED_EMPLOYEE | UNMAPPED_DEVICE | CANDIDATE_PIN_AMBIGUOUS | RECORD_LOG_OVERLAP | CROSS_SOURCE_DUPLICATE | MISSING_DEPARTMENT | INVALID_TIMESTAMP | DELETED_HISTORICAL_RECORD
+  severity       ExceptionSeverity @default(MEDIUM)
+  legacyTable    String
+  legacyRowId    String?
+  details        Json
+  status         String            @default("OPEN") // OPEN | RESOLVED | ACCEPTED_AS_IS | EXCLUDED
+  resolution     Json?
+  resolvedBy     String?
+  resolvedAt     DateTime?         @db.Timestamptz(3)
+  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
+
+  batch LegacyMigrationBatch @relation(fields: [batchId], references: [id])
+
+  @@index([batchId, status])
+  @@index([organizationId, status])
+  @@map("legacy_migration_conflicts")
+}
+
+model LegacyReconciliationReport {
+  id                      String    @id @default(uuid(7)) @db.Uuid
+  organizationId          String    @db.Uuid
+  batchId                 String    @unique @db.Uuid
+  sourcePeriodFrom        DateTime? @db.Date
+  sourcePeriodTo          DateTime? @db.Date
+  counts                  Json
+  statusTotals            Json
+  employeeHourComparisons Json
+  sourceVsDestination     Json
+  reconciled              Boolean   @default(false)
+  discrepancies           Json?
+  generatedBy             String?
+  createdAt               DateTime  @default(now()) @db.Timestamptz(3)
+
+  batch LegacyMigrationBatch @relation(fields: [batchId], references: [id])
+
+  @@index([organizationId, createdAt])
+  @@map("legacy_reconciliation_reports")
 }

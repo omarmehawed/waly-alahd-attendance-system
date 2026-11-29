@@ -269,3 +269,81 @@ export function buildScopeFilter(
   }
   return orClauses.length === 1 ? orClauses[0]! : { OR: orClauses };
 }
+
+/**
+ * §20 Loads an employee's authoritative org/branch/department scope and asserts
+ * that `actor` holds `permission` over that specific employee.
+ */
+export async function assertEmployeeAccess(
+  actor: AuthenticatedActor,
+  permission: string,
+  employeeId: string,
+) {
+  const prisma = getPrisma();
+  const emp = await prisma.employee.findUnique({
+    where: { id: employeeId },
+    select: {
+      id: true,
+      organizationId: true,
+      branchId: true,
+      departmentId: true,
+      employeeCode: true,
+    },
+  });
+  if (!emp) {
+    throw new AuthorizationError("Target employee not found", 404, "NOT_FOUND");
+  }
+  assertPermission(actor, permission, {
+    organizationId: emp.organizationId,
+    branchId: emp.branchId,
+    departmentId: emp.departmentId,
+  });
+  return emp;
+}
+
+/**
+ * §20 Validates that EVERY employee in `employeeIds` belongs to `organizationId`
+ * (if specified) and falls within `actor`'s authorized branch/department scope.
+ */
+export async function assertEmployeesBatchAccess(
+  actor: AuthenticatedActor,
+  permission: string,
+  employeeIds: string[],
+  expectedOrganizationId?: string,
+) {
+  const uniqueIds = [...new Set(employeeIds)];
+  if (uniqueIds.length === 0) return [];
+  const prisma = getPrisma();
+  const emps = await prisma.employee.findMany({
+    where: { id: { in: uniqueIds } },
+    select: {
+      id: true,
+      organizationId: true,
+      branchId: true,
+      departmentId: true,
+      employeeCode: true,
+    },
+  });
+  if (emps.length !== uniqueIds.length) {
+    throw new AuthorizationError(
+      "One or more target employees do not exist",
+      404,
+      "NOT_FOUND",
+    );
+  }
+  for (const emp of emps) {
+    if (expectedOrganizationId && emp.organizationId !== expectedOrganizationId) {
+      throw new AuthorizationError(
+        `Employee '${emp.employeeCode}' belongs to a different organization`,
+        403,
+        "CROSS_ORG_FORBIDDEN",
+      );
+    }
+    assertPermission(actor, permission, {
+      organizationId: emp.organizationId,
+      branchId: emp.branchId,
+      departmentId: emp.departmentId,
+    });
+  }
+  return emps;
+}

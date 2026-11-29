@@ -2,8 +2,14 @@ import { z } from "zod";
 import { getPrisma } from "@/infrastructure/db/prisma";
 import { enqueueInPrismaTx, QUEUES } from "@/infrastructure/queue/boss";
 import { recordAudit } from "@/modules/audit/service";
-import { buildScopeFilter, type AuthenticatedActor } from "@/security/rbac";
+import {
+  assertEmployeeAccess,
+  assertPermission,
+  buildScopeFilter,
+  type AuthenticatedActor,
+} from "@/security/rbac";
 import { AppError } from "@/shared/api/kit";
+import { addDaysYmd } from "@/shared/time/timezone";
 
 // =============================================================================
 // §12 Employee Management, HR-Field Locking & Historical Biometric PIN Mappings
@@ -34,6 +40,12 @@ export const CreateStandaloneEmployeeSchema = z.object({
   managerEmployeeId: z.string().uuid().nullable().optional(),
   hireDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   calendarId: z.string().uuid().nullable().optional(),
+  workMode: z.enum(["SCHEDULED_ROSTER", "FLEXIBLE", "OPEN"]).optional(),
+  rosterGroupId: z.string().uuid().nullable().optional(),
+  scheduleEffectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  requiredDailySeconds: z.number().int().min(0).max(86_400).nullable().optional(),
+  requiredWeeklySeconds: z.number().int().min(0).max(604_800).nullable().optional(),
+  requiredMonthlySeconds: z.number().int().min(0).max(2_678_400).nullable().optional(),
   attendanceNotes: z.string().max(1000).nullable().optional(),
 });
 
@@ -49,6 +61,10 @@ export const UpdateEmployeeSchema = z.object({
   managerEmployeeId: z.string().uuid().nullable().optional(),
   isActive: z.boolean().optional(),
   calendarId: z.string().uuid().nullable().optional(),
+  rosterGroupId: z.string().uuid().nullable().optional(),
+  requiredDailySeconds: z.number().int().min(0).max(86_400).nullable().optional(),
+  requiredWeeklySeconds: z.number().int().min(0).max(604_800).nullable().optional(),
+  requiredMonthlySeconds: z.number().int().min(0).max(2_678_400).nullable().optional(),
   attendanceNotes: z.string().max(1000).nullable().optional(),
 });
 
@@ -58,6 +74,9 @@ export async function listEmployeesPaginated(
     organizationId?: string;
     branchId?: string;
     departmentId?: string;
+    rosterGroupId?: string;
+    employmentCategoryId?: string;
+    workMode?: "SCHEDULED_ROSTER" | "FLEXIBLE" | "OPEN";
     statusFilter?: "all" | "active" | "inactive";
     search?: string;
     cursor?: string;
@@ -74,6 +93,11 @@ export async function listEmployeesPaginated(
     ...(params.organizationId ? { organizationId: params.organizationId } : {}),
     ...(params.branchId ? { branchId: params.branchId } : {}),
     ...(params.departmentId ? { departmentId: params.departmentId } : {}),
+    ...(params.rosterGroupId ? { rosterGroupId: params.rosterGroupId } : {}),
+    ...(params.employmentCategoryId
+      ? { employmentCategoryId: params.employmentCategoryId }
+      : {}),
+    ...(params.workMode ? { workMode: params.workMode } : {}),
     ...(params.statusFilter === "active"
       ? { isActive: true }
       : params.statusFilter === "inactive"
@@ -120,8 +144,11 @@ export async function listEmployeesPaginated(
   const jobIds = [
     ...new Set(rawRows.map((r) => r.jobTitleId).filter((x): x is string => Boolean(x))),
   ];
+  const rosterGroupIds = [
+    ...new Set(rawRows.map((r) => r.rosterGroupId).filter((x): x is string => Boolean(x))),
+  ];
 
-  const [branches, departments, jobTitles] = await Promise.all([
+  const [branches, departments, jobTitles, rosterGroups] = await Promise.all([
     branchIds.length > 0
       ? prisma.branch.findMany({
           where: { id: { in: branchIds } },
@@ -140,17 +167,25 @@ export async function listEmployeesPaginated(
           select: { id: true, code: true, nameEn: true, nameAr: true },
         })
       : [],
+    rosterGroupIds.length > 0
+      ? prisma.rosterGroup.findMany({
+          where: { id: { in: rosterGroupIds } },
+          select: { id: true, code: true, nameEn: true, nameAr: true, color: true },
+        })
+      : [],
   ]);
 
   const branchMap = new Map(branches.map((b) => [b.id, b]));
   const deptMap = new Map(departments.map((d) => [d.id, d]));
   const jobMap = new Map(jobTitles.map((j) => [j.id, j]));
+  const rgMap = new Map(rosterGroups.map((rg) => [rg.id, rg]));
 
   const rows = rawRows.map((r) => ({
     ...r,
     branch: r.branchId ? branchMap.get(r.branchId) ?? null : null,
     department: r.departmentId ? deptMap.get(r.departmentId) ?? null : null,
     jobTitle: r.jobTitleId ? jobMap.get(r.jobTitleId) ?? null : null,
+    rosterGroup: r.rosterGroupId ? rgMap.get(r.rosterGroupId) ?? null : null,
   }));
 
   return { rows, total, nextCursor };
@@ -172,24 +207,61 @@ export async function createStandaloneEmployee(
     );
   }
 
-  const created = await prisma.employee.create({
-    data: {
-      organizationId: input.organizationId,
-      employeeCode: input.employeeCode.trim(),
-      fullName: input.fullName.trim(),
-      fullNameAr: input.fullNameAr ?? null,
-      branchId: input.branchId ?? null,
-      departmentId: input.departmentId ?? null,
-      teamId: input.teamId ?? null,
-      jobTitleId: input.jobTitleId ?? null,
-      staffType: input.staffType ?? null,
-      managerEmployeeId: input.managerEmployeeId ?? null,
-      hireDate: input.hireDate ? new Date(`${input.hireDate}T00:00:00Z`) : null,
-      calendarId: input.calendarId ?? null,
-      attendanceNotes: input.attendanceNotes ?? null,
-      origin: "STANDALONE",
-      hrOwnedFields: [],
-    },
+  assertPermission(actor, "employees:manage", {
+    organizationId: input.organizationId,
+    branchId: input.branchId,
+    departmentId: input.departmentId,
+  });
+
+  const effectiveYmd =
+    input.scheduleEffectiveFrom ?? new Date().toISOString().slice(0, 10);
+  const effectiveDateObj = new Date(`${effectiveYmd}T00:00:00Z`);
+  const workMode = input.workMode ?? "SCHEDULED_ROSTER";
+
+  const created = await prisma.$transaction(async (tx) => {
+    const emp = await tx.employee.create({
+      data: {
+        organizationId: input.organizationId,
+        employeeCode: input.employeeCode.trim(),
+        fullName: input.fullName.trim(),
+        fullNameAr: input.fullNameAr ?? null,
+        branchId: input.branchId ?? null,
+        departmentId: input.departmentId ?? null,
+        teamId: input.teamId ?? null,
+        jobTitleId: input.jobTitleId ?? null,
+        staffType: input.staffType ?? null,
+        managerEmployeeId: input.managerEmployeeId ?? null,
+        hireDate: input.hireDate ? new Date(`${input.hireDate}T00:00:00Z`) : null,
+        calendarId: input.calendarId ?? null,
+        workMode,
+        rosterGroupId: input.rosterGroupId ?? null,
+        scheduleEffectiveFrom: effectiveDateObj,
+        requiredDailySeconds: input.requiredDailySeconds ?? null,
+        requiredWeeklySeconds: input.requiredWeeklySeconds ?? null,
+        requiredMonthlySeconds: input.requiredMonthlySeconds ?? null,
+        attendanceNotes: input.attendanceNotes ?? null,
+        origin: "STANDALONE",
+        hrOwnedFields: [],
+      },
+    });
+
+    await tx.employeeWorkArrangement.create({
+      data: {
+        organizationId: emp.organizationId,
+        employeeId: emp.id,
+        workMode,
+        rosterGroupId: emp.rosterGroupId,
+        calendarId: emp.calendarId,
+        requiredDailySeconds: emp.requiredDailySeconds,
+        requiredWeeklySeconds: emp.requiredWeeklySeconds,
+        requiredMonthlySeconds: emp.requiredMonthlySeconds,
+        effectiveFrom: effectiveDateObj,
+        source: "STANDALONE_CREATE",
+        createdBy: actor.userId,
+      },
+    });
+
+    return emp;
   });
 
   await recordAudit({
@@ -215,6 +287,12 @@ export async function updateEmployee(
     where: { id: employeeId },
   });
   if (!existing) throw new AppError("NOT_FOUND", "Employee not found", 404);
+
+  assertPermission(actor, "employees:manage", {
+    organizationId: existing.organizationId,
+    branchId: existing.branchId,
+    departmentId: existing.departmentId,
+  });
 
   // §12 Hospital-owned fields MUST NOT be independently editable when HR owns the employee!
   if (existing.origin === "HOSPITAL_HR") {
@@ -254,6 +332,18 @@ export async function updateEmployee(
           : {}),
         ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
         ...(input.calendarId !== undefined ? { calendarId: input.calendarId } : {}),
+        ...(input.rosterGroupId !== undefined
+          ? { rosterGroupId: input.rosterGroupId }
+          : {}),
+        ...(input.requiredDailySeconds !== undefined
+          ? { requiredDailySeconds: input.requiredDailySeconds }
+          : {}),
+        ...(input.requiredWeeklySeconds !== undefined
+          ? { requiredWeeklySeconds: input.requiredWeeklySeconds }
+          : {}),
+        ...(input.requiredMonthlySeconds !== undefined
+          ? { requiredMonthlySeconds: input.requiredMonthlySeconds }
+          : {}),
         ...(input.attendanceNotes !== undefined
           ? { attendanceNotes: input.attendanceNotes }
           : {}),
@@ -441,6 +531,8 @@ export async function closeEmployeeMapping(
   });
   if (!existing) throw new AppError("NOT_FOUND", "Mapping not found", 404);
 
+  await assertEmployeeAccess(actor, "mappings:manage", existing.employeeId);
+
   const closeAt = validToIso ? new Date(validToIso) : new Date();
   const updated = await prisma.employeeDeviceMapping.update({
     where: { id: mappingId },
@@ -463,4 +555,176 @@ export async function closeEmployeeMapping(
   });
 
   return updated;
+}
+
+// -----------------------------------------------------------------------------
+// §03 & §05 Effective-Dated Employee Work Arrangement & Roster Mode Transitions
+// -----------------------------------------------------------------------------
+export const ChangeWorkArrangementSchema = z.object({
+  workMode: z.enum(["SCHEDULED_ROSTER", "FLEXIBLE", "OPEN"]),
+  policyId: z.string().uuid().nullable().optional(),
+  rosterGroupId: z.string().uuid().nullable().optional(),
+  calendarId: z.string().uuid().nullable().optional(),
+  requiredDailySeconds: z.number().int().min(0).max(86_400).nullable().optional(),
+  requiredWeeklySeconds: z.number().int().min(0).max(604_800).nullable().optional(),
+  requiredMonthlySeconds: z.number().int().min(0).max(2_678_400).nullable().optional(),
+  effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  reason: z.string().max(400).optional(),
+});
+
+/**
+ * Transitions an employee's working mode (Scheduled Roster <-> Flexible <-> Open),
+ * policy, roster group, required hours, and calendar starting on `effectiveFrom`.
+ * Closes previous open arrangement versions at `effectiveFrom - 1 day` so
+ * historical attendance prior to `effectiveFrom` is NEVER silently modified!
+ */
+export async function changeEmployeeWorkArrangement(
+  actor: AuthenticatedActor,
+  employeeId: string,
+  input: z.infer<typeof ChangeWorkArrangementSchema>,
+) {
+  const empScope = await assertEmployeeAccess(
+    actor,
+    "employees:manage",
+    employeeId,
+  );
+  const prisma = getPrisma();
+  const existing = await prisma.employee.findUnique({
+    where: { id: employeeId },
+  });
+  if (!existing) throw new AppError("NOT_FOUND", "Employee not found", 404);
+
+  const effectiveFromDate = new Date(`${input.effectiveFrom}T00:00:00.000Z`);
+  const prevDayYmd = addDaysYmd(input.effectiveFrom, -1);
+  const prevDayDate = new Date(`${prevDayYmd}T00:00:00.000Z`);
+
+  const result = await prisma.$transaction(async (tx) => {
+    // Close any open arrangement versions starting strictly before effectiveFrom
+    await tx.employeeWorkArrangement.updateMany({
+      where: {
+        employeeId,
+        effectiveFrom: { lt: effectiveFromDate },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gte: effectiveFromDate } }],
+      },
+      data: { effectiveTo: prevDayDate },
+    });
+
+    // Replace any future/same-day unclosed arrangement starting >= effectiveFrom
+    await tx.employeeWorkArrangement.deleteMany({
+      where: {
+        employeeId,
+        effectiveFrom: { gte: effectiveFromDate },
+      },
+    });
+
+    const nextRosterGroupId =
+      input.workMode === "SCHEDULED_ROSTER"
+        ? input.rosterGroupId !== undefined
+          ? input.rosterGroupId
+          : existing.rosterGroupId
+        : null;
+
+    const arrangement = await tx.employeeWorkArrangement.create({
+      data: {
+        organizationId: existing.organizationId,
+        employeeId,
+        workMode: input.workMode,
+        policyId: input.policyId ?? null,
+        rosterGroupId: nextRosterGroupId,
+        calendarId:
+          input.calendarId !== undefined ? input.calendarId : existing.calendarId,
+        requiredDailySeconds:
+          input.requiredDailySeconds !== undefined
+            ? input.requiredDailySeconds
+            : existing.requiredDailySeconds,
+        requiredWeeklySeconds:
+          input.requiredWeeklySeconds !== undefined
+            ? input.requiredWeeklySeconds
+            : existing.requiredWeeklySeconds,
+        requiredMonthlySeconds:
+          input.requiredMonthlySeconds !== undefined
+            ? input.requiredMonthlySeconds
+            : existing.requiredMonthlySeconds,
+        effectiveFrom: effectiveFromDate,
+        reason: input.reason ?? null,
+        source: "MANUAL",
+        createdBy: actor.userId,
+      },
+    });
+
+    // If a policyId was explicitly assigned, version-close prior EMPLOYEE policyAssignment
+    if (input.policyId) {
+      await tx.policyAssignment.updateMany({
+        where: {
+          organizationId: existing.organizationId,
+          scopeType: "EMPLOYEE",
+          scopeId: employeeId,
+          effectiveFrom: { lt: effectiveFromDate },
+          OR: [{ effectiveTo: null }, { effectiveTo: { gte: effectiveFromDate } }],
+        },
+        data: { effectiveTo: prevDayDate, endedBy: actor.userId },
+      });
+
+      await tx.policyAssignment.deleteMany({
+        where: {
+          organizationId: existing.organizationId,
+          scopeType: "EMPLOYEE",
+          scopeId: employeeId,
+          effectiveFrom: { gte: effectiveFromDate },
+        },
+      });
+
+      await tx.policyAssignment.create({
+        data: {
+          organizationId: existing.organizationId,
+          policyId: input.policyId,
+          scopeType: "EMPLOYEE",
+          scopeId: employeeId,
+          effectiveFrom: effectiveFromDate,
+          createdBy: actor.userId,
+        },
+      });
+    }
+
+    const updatedEmployee = await tx.employee.update({
+      where: { id: employeeId },
+      data: {
+        workMode: input.workMode,
+        rosterGroupId: nextRosterGroupId,
+        scheduleEffectiveFrom: effectiveFromDate,
+        ...(input.calendarId !== undefined
+          ? { calendarId: input.calendarId }
+          : {}),
+        ...(input.requiredDailySeconds !== undefined
+          ? { requiredDailySeconds: input.requiredDailySeconds }
+          : {}),
+        ...(input.requiredWeeklySeconds !== undefined
+          ? { requiredWeeklySeconds: input.requiredWeeklySeconds }
+          : {}),
+        ...(input.requiredMonthlySeconds !== undefined
+          ? { requiredMonthlySeconds: input.requiredMonthlySeconds }
+          : {}),
+        version: { increment: 1 },
+      },
+    });
+
+    return { employee: updatedEmployee, arrangement };
+  });
+
+  await recordAudit({
+    organizationId: empScope.organizationId,
+    branchId: empScope.branchId,
+    actorId: actor.userId,
+    action: "employee.work_arrangement.change",
+    entityType: "Employee",
+    entityId: employeeId,
+    before: {
+      workMode: existing.workMode,
+      rosterGroupId: existing.rosterGroupId,
+      scheduleEffectiveFrom: existing.scheduleEffectiveFrom,
+    },
+    after: result.arrangement,
+  });
+
+  return result;
 }

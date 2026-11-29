@@ -9,7 +9,7 @@ import {
   RunReportRequestSchema,
 } from "@/modules/reports/service";
 import { getPrisma } from "@/infrastructure/db/prisma";
-import { assertPermission } from "@/security/rbac";
+import { assertPermission, buildScopeFilter } from "@/security/rbac";
 
 export const GET = apiHandler(
   {
@@ -18,12 +18,23 @@ export const GET = apiHandler(
   },
   async ({ actor }) => {
     const prisma = getPrisma();
+    const orgScope = buildScopeFilter(actor, "reports:view", {
+      orgField: "organizationId",
+      branchField: null,
+      departmentField: null,
+    });
     const [executions, templates, savedFilters] = await Promise.all([
       prisma.reportExecution.findMany({
+        where: actor.isSuperAdmin ? {} : orgScope,
         orderBy: { createdAt: "desc" },
         take: 50,
       }),
-      prisma.reportTemplate.findMany({ orderBy: { createdAt: "desc" } }),
+      prisma.reportTemplate.findMany({
+        where: actor.isSuperAdmin
+          ? {}
+          : { OR: [{ isSystem: true }, orgScope] },
+        orderBy: { createdAt: "desc" },
+      }),
       prisma.savedReportFilter.findMany({
         where: { userId: actor.userId },
         orderBy: { createdAt: "desc" },
@@ -72,7 +83,10 @@ export const POST = apiHandler(
       });
     }
 
-    assertPermission(actor, "reports:export");
+    assertPermission(actor, "reports:export", {
+      branchId: body.params.branchId,
+      departmentId: body.params.departmentId,
+    });
     const artifact = await renderReportArtifact(actor, body.params);
 
     return new NextResponse(new Uint8Array(artifact.buffer), {

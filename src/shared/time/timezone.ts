@@ -267,3 +267,43 @@ export function localDateAndHhMmToUtc(
 ): Date {
   return parseSourceTimestamp(`${ymd} ${hhmm}:00`, timeZone).utc;
 }
+
+/**
+ * §19 Half-open UTC interval `[startUtc, endUtc)` for a single local attendance
+ * date `[local start of day, local start of following day)` in `timeZone`,
+ * accurately handling 23h spring-forward and 25h fall-back DST transitions.
+ */
+export function localDateToHalfOpenUtc(
+  ymd: string,
+  timeZone: string,
+  businessDayBoundaryLocal = "00:00",
+): { startUtc: Date; endUtc: Date } {
+  const startUtc = localDateAndHhMmToUtc(ymd, businessDayBoundaryLocal, timeZone);
+  const nextYmd = addDaysYmd(ymd, 1);
+  const endUtc = localDateAndHhMmToUtc(nextYmd, businessDayBoundaryLocal, timeZone);
+  return { startUtc, endUtc };
+}
+
+/**
+ * §19 Half-open UTC interval `[startUtc, endUtc)` for an inclusive local date
+ * range `[fromYmd .. toYmd]` -> `[local start of fromYmd, local start of toYmd + 1 day)`.
+ */
+export function localDateRangeToHalfOpenUtc(
+  fromYmd: string,
+  toYmd: string,
+  timeZone: string,
+  businessDayBoundaryLocal = "00:00",
+): { startUtc: Date; endUtc: Date } {
+  const startUtc = localDateAndHhMmToUtc(
+    fromYmd,
+    businessDayBoundaryLocal,
+    timeZone,
+  );
+  const afterToYmd = addDaysYmd(toYmd, 1);
+  const endUtc = localDateAndHhMmToUtc(
+    afterToYmd,
+    businessDayBoundaryLocal,
+    timeZone,
+  );
+  return { startUtc, endUtc };
+}

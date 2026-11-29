@@ -130,12 +130,14 @@ export function StatCard({
   label,
   value,
   hint,
+  subValue,
   icon,
   tone = "default",
 }: {
   label: string;
-  value: string | number;
+  value: ReactNode;
   hint?: string;
+  subValue?: string;
   icon?: ReactNode;
   tone?: "default" | "slate" | "emerald" | "amber" | "rose" | "sky";
 }) {
@@ -150,6 +152,8 @@ export function StatCard({
             ? "border-s-4 border-s-sky-600"
             : "";
 
+  const displayHint = hint ?? subValue;
+
   return (
     <div
       className={`bg-white border border-slate-200 rounded-xl p-4 shadow-2xs ${borderTone}`}
@@ -161,7 +165,7 @@ export function StatCard({
       <div className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
         {value}
       </div>
-      {hint && <div className="text-xs text-slate-500 mt-1">{hint}</div>}
+      {displayHint && <div className="text-xs text-slate-500 mt-1">{displayHint}</div>}
     </div>
   );
 }
@@ -225,8 +229,26 @@ const BADGE_TONES: Record<string, string> = {
   UNSUPPORTED: "bg-rose-50 text-rose-800 border-rose-200",
 
   LOCKED: "bg-purple-50 text-purple-800 border-purple-200",
+  VERIFIED_LOCKED: "bg-purple-50 text-purple-800 border-purple-200",
   EXPORTED: "bg-purple-50 text-purple-800 border-purple-200",
   ON_LEAVE: "bg-sky-50 text-sky-800 border-sky-200",
+  LEAVE: "bg-sky-50 text-sky-800 border-sky-200",
+  DAY_OFF: "bg-slate-100 text-slate-700 border-slate-300",
+  FLEXIBLE_DAY: "bg-teal-50 text-teal-800 border-teal-200",
+  SCHEDULED_SHIFT: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  SCHEDULED_ROSTER: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  FLEXIBLE: "bg-teal-50 text-teal-800 border-teal-200",
+  OPEN: "bg-sky-50 text-sky-800 border-sky-200",
+  CONNECTED: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  RECONCILED: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  REPLACED_BY_APPROVED_RECALC: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  LEGACY_UNVERIFIED: "bg-amber-50 text-amber-800 border-amber-200",
+  PAUSED_RESUMABLE: "bg-amber-50 text-amber-800 border-amber-200",
+  CODE_COLLISION: "bg-rose-50 text-rose-800 border-rose-200",
+  UNREACHABLE: "bg-rose-50 text-rose-800 border-rose-200",
+  AUTH_FAILED: "bg-rose-50 text-rose-800 border-rose-200",
+  ROLLED_BACK: "bg-slate-200 text-slate-700 border-slate-300",
+  LEGACY_MIGRATION: "bg-indigo-50 text-indigo-800 border-indigo-200",
   HOLIDAY: "bg-sky-50 text-sky-800 border-sky-200",
   INFRASTRUCTURE: "bg-sky-50 text-sky-800 border-sky-200",
   STANDBY: "bg-sky-50 text-sky-800 border-sky-200",
@@ -767,6 +789,42 @@ export function AuditTimeline({
         </li>
       ))}
     </ol>
+  );
+}
+
+export function ContextualHelpBanner({
+  title,
+  description,
+  actions,
+  tone = "emerald",
+}: {
+  title: string;
+  description: string;
+  actions?: ReactNode;
+  tone?: "emerald" | "sky" | "amber";
+}) {
+  const toneCls =
+    tone === "amber"
+      ? "bg-amber-50/80 border-amber-200 text-amber-950"
+      : tone === "sky"
+        ? "bg-sky-50/80 border-sky-200 text-sky-950"
+        : "bg-emerald-50/70 border-emerald-200 text-emerald-950";
+  return (
+    <div
+      className={`rounded-xl border px-4 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 no-print ${toneCls}`}
+    >
+      <div className="space-y-0.5 min-w-0">
+        <div className="text-xs sm:text-sm font-bold">{title}</div>
+        <p className="text-xs opacity-90 leading-relaxed max-w-4xl">
+          {description}
+        </p>
+      </div>
+      {actions && (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {actions}
+        </div>
+      )}
+    </div>
   );
 }
 

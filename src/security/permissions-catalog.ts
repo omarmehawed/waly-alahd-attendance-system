@@ -96,6 +96,10 @@ export const PERMISSIONS_CATALOG: PermissionDef[] = [
   { code: "jobs:manage", module: "jobs", action: "manage", description: "Inspect and manage background jobs and dead-letter queues", sensitive: true },
   { code: "backups:manage", module: "backups", action: "manage", description: "Execute backups, restores, and data retention policies", sensitive: true },
   { code: "setup:manage", module: "setup", action: "manage", description: "Execute Setup Wizard and activate production processing", sensitive: true },
+  { code: "migration:view", module: "migration", action: "view", description: "View Legacy Data Migration Center, historical snapshots, and reconciliation reports" },
+  { code: "migration:execute", module: "migration", action: "execute", description: "Upload, preview, map, and execute controlled legacy historical data migrations", sensitive: true },
+  { code: "migration:approve", module: "migration", action: "approve", description: "Approve verified legacy migrations and historical recalculation replacements", sensitive: true },
+  { code: "migration:rollback", module: "migration", action: "rollback", description: "Roll back eligible legacy migration batches without deleting pre-existing data", sensitive: true },
 ];
 
 export interface RoleSeedDef {
@@ -215,6 +219,8 @@ export const DEFAULT_SYSTEM_ROLES: RoleSeedDef[] = [
       "reports:view",
       "reports:export",
       "reports:custom",
+      "migration:view",
+      "migration:approve",
     ],
   },
   {

@@ -1,13 +1,18 @@
 // =============================================================================
-// §04 Domain-Oriented Enterprise Sidebar Catalog (19 Main Destinations)
+// §01 & §04 Operational Enterprise Sidebar Catalog
+// Organized around Overview + 3 Core Operational Areas + System Governance
 // =============================================================================
 
 export type NavIconKey =
   | "dashboard"
+  | "guide"
+  | "setup"
   | "employees"
   | "organization"
   | "devices"
   | "sources"
+  | "coverage"
+  | "migration"
   | "transactions"
   | "attendance"
   | "shifts"
@@ -30,6 +35,7 @@ export interface NavItemDef {
   icon: NavIconKey;
   permission: string;
   matchPrefixes: string[];
+  excludePrefixes?: string[];
 }
 
 export interface NavGroupDef {
@@ -51,19 +57,27 @@ export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
         permission: "dashboard:view",
         matchPrefixes: ["/dashboard", "/live-attendance", "/operations", "/alerts"],
       },
+      {
+        id: "gettingStarted",
+        href: "/getting-started",
+        labelKey: "gettingStarted",
+        icon: "guide",
+        permission: "dashboard:view",
+        matchPrefixes: ["/getting-started"],
+      },
     ],
   },
   {
-    id: "peopleOrg",
-    labelKey: "peopleOrg",
+    id: "initialSetupMigration",
+    labelKey: "initialSetupMigration",
     items: [
       {
-        id: "employees",
-        href: "/employees",
-        labelKey: "employees",
-        icon: "employees",
-        permission: "employees:view",
-        matchPrefixes: ["/employees", "/biometric/employee-mapping"],
+        id: "setupWizard",
+        href: "/setup",
+        labelKey: "setupWizard",
+        icon: "setup",
+        permission: "settings:view",
+        matchPrefixes: ["/setup"],
       },
       {
         id: "organizationBranches",
@@ -73,12 +87,22 @@ export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
         permission: "organizations:view",
         matchPrefixes: ["/organization"],
       },
-    ],
-  },
-  {
-    id: "biometricsSources",
-    labelKey: "biometricsSources",
-    items: [
+      {
+        id: "integrations",
+        href: "/integrations/hospital-hr",
+        labelKey: "integrations",
+        icon: "integrations",
+        permission: "integrations:view",
+        matchPrefixes: ["/integrations", "/employees/hr-sync"],
+      },
+      {
+        id: "legacyMigration",
+        href: "/admin/migration",
+        labelKey: "legacyMigration",
+        icon: "migration",
+        permission: "migration:view",
+        matchPrefixes: ["/admin/migration"],
+      },
       {
         id: "biometricDevices",
         href: "/biometric/devices",
@@ -102,38 +126,22 @@ export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
         icon: "sources",
         permission: "sources:view",
         matchPrefixes: ["/sources"],
-      },
-      {
-        id: "biometricTransactions",
-        href: "/biometric/raw-transactions",
-        labelKey: "biometricTransactions",
-        icon: "transactions",
-        permission: "raw_events:view",
-        matchPrefixes: [
-          "/biometric/raw-transactions",
-          "/biometric/live-transactions",
-        ],
+        excludePrefixes: ["/sources/coverage"],
       },
     ],
   },
   {
-    id: "timeWorkforce",
-    labelKey: "timeWorkforce",
+    id: "dailyWorkforceOps",
+    labelKey: "dailyWorkforceOps",
     items: [
       {
-        id: "attendance",
-        href: "/attendance/daily",
-        labelKey: "attendance",
-        icon: "attendance",
-        permission: "attendance:view",
-        matchPrefixes: [
-          "/attendance/daily",
-          "/attendance/weekly",
-          "/attendance/monthly",
-          "/attendance/statements",
-          "/attendance/sessions",
-          "/attendance/anomalies",
-        ],
+        id: "employees",
+        href: "/employees",
+        labelKey: "employees",
+        icon: "employees",
+        permission: "employees:view",
+        matchPrefixes: ["/employees", "/biometric/employee-mapping"],
+        excludePrefixes: ["/employees/hr-sync"],
       },
       {
         id: "shiftsScheduling",
@@ -168,12 +176,32 @@ export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
         permission: "leaves:view",
         matchPrefixes: ["/workforce/leaves"],
       },
-    ],
-  },
-  {
-    id: "workflowsPayroll",
-    labelKey: "workflowsPayroll",
-    items: [
+      {
+        id: "biometricTransactions",
+        href: "/biometric/raw-transactions",
+        labelKey: "biometricTransactions",
+        icon: "transactions",
+        permission: "raw_events:view",
+        matchPrefixes: [
+          "/biometric/raw-transactions",
+          "/biometric/live-transactions",
+        ],
+      },
+      {
+        id: "attendance",
+        href: "/attendance/daily",
+        labelKey: "attendance",
+        icon: "attendance",
+        permission: "attendance:view",
+        matchPrefixes: [
+          "/attendance/daily",
+          "/attendance/weekly",
+          "/attendance/monthly",
+          "/attendance/statements",
+          "/attendance/sessions",
+          "/attendance/anomalies",
+        ],
+      },
       {
         id: "exceptionsCorrections",
         href: "/processing/exceptions",
@@ -185,6 +213,20 @@ export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
           "/processing/approvals",
           "/attendance/corrections",
         ],
+      },
+    ],
+  },
+  {
+    id: "monthlyPayrollReadiness",
+    labelKey: "monthlyPayrollReadiness",
+    items: [
+      {
+        id: "dataCoverage",
+        href: "/sources/coverage",
+        labelKey: "dataCoverage",
+        icon: "coverage",
+        permission: "sources:view",
+        matchPrefixes: ["/sources/coverage"],
       },
       {
         id: "processingCenter",
@@ -206,12 +248,6 @@ export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
         permission: "periods:view",
         matchPrefixes: ["/processing/periods", "/processing/payroll-readiness"],
       },
-    ],
-  },
-  {
-    id: "analyticsIntegrations",
-    labelKey: "analyticsIntegrations",
-    items: [
       {
         id: "reports",
         href: "/reports",
@@ -219,14 +255,6 @@ export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
         icon: "reports",
         permission: "reports:view",
         matchPrefixes: ["/reports"],
-      },
-      {
-        id: "integrations",
-        href: "/integrations/hospital-hr",
-        labelKey: "integrations",
-        icon: "integrations",
-        permission: "integrations:view",
-        matchPrefixes: ["/integrations", "/employees/hr-sync"],
       },
     ],
   },
@@ -240,7 +268,7 @@ export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
         labelKey: "systemSettings",
         icon: "settings",
         permission: "settings:view",
-        matchPrefixes: ["/admin/settings", "/admin/users", "/setup"],
+        matchPrefixes: ["/admin/settings", "/admin/users"],
       },
       {
         id: "systemResources",

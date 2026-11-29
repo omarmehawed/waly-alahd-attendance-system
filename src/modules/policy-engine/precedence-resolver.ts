@@ -72,7 +72,7 @@ export async function resolvePoliciesForDateRange(
     scopeFilters.push({ scopeType: "EMPLOYEE_GROUP" as never, scopeId: gid });
   }
 
-  const [assignments, overrides, org] = await Promise.all([
+  const [assignments, overrides, arrangements, org] = await Promise.all([
     tx.policyAssignment.findMany({
       where: {
         organizationId: emp.organizationId,
@@ -100,6 +100,15 @@ export async function resolvePoliciesForDateRange(
         dateTo: { gte: minDate },
       },
     }),
+    tx.employeeWorkArrangement.findMany({
+      where: {
+        organizationId: emp.organizationId,
+        employeeId: emp.employeeId,
+        effectiveFrom: { lte: maxDate },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gte: minDate } }],
+      },
+      orderBy: [{ effectiveFrom: "desc" }, { createdAt: "desc" }],
+    }),
     tx.organization.findUnique({
       where: { id: emp.organizationId },
       select: {
@@ -113,14 +122,15 @@ export async function resolvePoliciesForDateRange(
     }),
   ]);
 
-  // Preload any override target policies
-  const overridePolicyIds = overrides
-    .map((o) => o.policyId)
-    .filter((x): x is string => Boolean(x));
+  // Preload any override or work-arrangement target policies
+  const extraPolicyIds = [
+    ...overrides.map((o) => o.policyId),
+    ...arrangements.map((a) => a.policyId),
+  ].filter((x): x is string => Boolean(x));
   const overridePolicies =
-    overridePolicyIds.length > 0
+    extraPolicyIds.length > 0
       ? await tx.attendancePolicy.findMany({
-          where: { id: { in: overridePolicyIds } },
+          where: { id: { in: [...new Set(extraPolicyIds)] } },
           include: {
             versions: {
               where: { status: "ACTIVE" },
@@ -229,6 +239,69 @@ export async function resolvePoliciesForDateRange(
         overrideId: null,
         config: systemBaseConfig,
       };
+    }
+
+    // Apply Effective-Dated EmployeeWorkArrangement (Level 2 employee arrangement)
+    const activeArrangement = arrangements.find(
+      (ar) => ar.effectiveFrom <= dt && (!ar.effectiveTo || ar.effectiveTo >= dt),
+    );
+    if (activeArrangement) {
+      let arrConfigPatch: Record<string, unknown> = {};
+      if (activeArrangement.policyId && bestLevel > 2) {
+        const arrPol = overridePolicyMap.get(activeArrangement.policyId);
+        const arrVer = arrPol?.versions[0];
+        if (arrPol && arrVer) {
+          resolved = {
+            policyId: arrPol.id,
+            policyCode: arrPol.code,
+            policyVersionId: arrVer.id,
+            policyVersion: arrVer.version,
+            precedenceLevel: 2,
+            resolvedFromScope: "EMPLOYEE",
+            overrideId: null,
+            config: PolicyConfigSchema.parse({
+              ...systemBaseConfig,
+              ...(arrVer.config as Record<string, unknown>),
+            }),
+          };
+        }
+      }
+      if (activeArrangement.workMode === "FLEXIBLE" && resolved.config.attendanceType === "SHIFT_BASED") {
+        arrConfigPatch = {
+          ...arrConfigPatch,
+          attendanceType: "FLEXIBLE",
+          calculationMethod: "FLEXIBLE_ACCUMULATION",
+          scheduledStartLocal: null,
+          scheduledEndLocal: null,
+        };
+      } else if (activeArrangement.workMode === "OPEN" && resolved.config.attendanceType === "SHIFT_BASED") {
+        arrConfigPatch = {
+          ...arrConfigPatch,
+          attendanceType: "OPEN",
+          calculationMethod: "ALL_PAIRED_SESSIONS",
+          scheduledStartLocal: null,
+          scheduledEndLocal: null,
+          dailyRequiredSeconds: 0,
+        };
+      }
+      if (activeArrangement.requiredDailySeconds !== null) {
+        arrConfigPatch.dailyRequiredSeconds = activeArrangement.requiredDailySeconds;
+      }
+      if (activeArrangement.requiredWeeklySeconds !== null) {
+        arrConfigPatch.weeklyRequiredSeconds = activeArrangement.requiredWeeklySeconds;
+      }
+      if (activeArrangement.requiredMonthlySeconds !== null) {
+        arrConfigPatch.monthlyRequiredSeconds = activeArrangement.requiredMonthlySeconds;
+      }
+      if (Object.keys(arrConfigPatch).length > 0) {
+        resolved = {
+          ...resolved,
+          config: PolicyConfigSchema.parse({
+            ...resolved.config,
+            ...arrConfigPatch,
+          }),
+        };
+      }
     }
 
     // Apply Level-1 Temporary Override if present

@@ -16,7 +16,12 @@ import { sha256Hex } from "@/security/crypto";
 import type { AuthenticatedActor } from "@/security/rbac";
 import { AppError } from "@/shared/api/kit";
 import { ENGINE_VERSION } from "@/shared/contracts/attendance";
-import { formatLocalDate, parseSourceTimestamp, utcToLocalParts } from "@/shared/time/timezone";
+import {
+  formatLocalDate,
+  localDateRangeToHalfOpenUtc,
+  parseSourceTimestamp,
+  utcToLocalParts,
+} from "@/shared/time/timezone";
 
 // =============================================================================
 // §07 Source C, §08 & §23.3 14-Step Manual File Import Engine
@@ -31,28 +36,41 @@ import { formatLocalDate, parseSourceTimestamp, utcToLocalParts } from "@/shared
 //  - Supports full authorized reversal (`reverseImportBatch`)!
 // =============================================================================
 
-export const PreviewImportSchema = z.object({
-  organizationId: z.string().uuid(),
-  fileName: z.string().min(1).max(255),
-  contentBase64: z.string().min(1),
-  format: z.enum(["AUTO", "DAT", "LOG", "TXT", "CSV", "XLSX"]).default("AUTO"),
-  templateId: z.string().uuid().nullable().optional(),
-  timezone: z.string().default("Africa/Cairo"),
-  defaultDeviceId: z.string().uuid().nullable().optional(), // explicit admin choice ONLY
-  coverageFromIso: z.string().datetime({ offset: true }),
-  coverageToIso: z.string().datetime({ offset: true }),
-  coverageDeviceIds: z.array(z.string().uuid()).default([]),
-  columnMapping: z
-    .object({
-      pin: z.union([z.string(), z.number()]),
-      timestamp: z.union([z.string(), z.number()]),
-      rawStatus: z.union([z.string(), z.number()]).optional(),
-      verifyMethod: z.union([z.string(), z.number()]).optional(),
-      deviceSerial: z.union([z.string(), z.number()]).optional(),
-      externalEventId: z.union([z.string(), z.number()]).optional(),
-    })
-    .optional(),
-});
+export const MAX_IMPORT_BYTES = 25 * 1024 * 1024; // 25 MiB bounded upload guard (§20)
+
+export const PreviewImportSchema = z
+  .object({
+    organizationId: z.string().uuid(),
+    fileName: z.string().min(1).max(255),
+    contentBase64: z.string().min(1).max(36 * 1024 * 1024),
+    format: z.enum(["AUTO", "DAT", "LOG", "TXT", "CSV", "XLSX"]).default("AUTO"),
+    templateId: z.string().uuid().nullable().optional(),
+    timezone: z.string().default("Africa/Cairo"),
+    defaultDeviceId: z.string().uuid().nullable().optional(), // explicit admin choice ONLY
+    coverageFromDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    coverageToDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    coverageFromIso: z.string().datetime({ offset: true }).optional(),
+    coverageToIso: z.string().datetime({ offset: true }).optional(),
+    coverageDeviceIds: z.array(z.string().uuid()).default([]),
+    columnMapping: z
+      .object({
+        pin: z.union([z.string(), z.number()]),
+        timestamp: z.union([z.string(), z.number()]),
+        rawStatus: z.union([z.string(), z.number()]).optional(),
+        verifyMethod: z.union([z.string(), z.number()]).optional(),
+        deviceSerial: z.union([z.string(), z.number()]).optional(),
+        externalEventId: z.union([z.string(), z.number()]).optional(),
+      })
+      .optional(),
+  })
+  .refine(
+    (v) =>
+      Boolean(
+        (v.coverageFromDate && v.coverageToDate) ||
+          (v.coverageFromIso && v.coverageToIso),
+      ),
+    { message: "Coverage date range is required" },
+  );
 
 function detectFormat(fileName: string): "DAT" | "LOG" | "TXT" | "CSV" | "XLSX" {
   const ext = path.extname(fileName).toLowerCase();
@@ -139,6 +157,13 @@ export async function createAndPreviewImportBatch(
   input: z.infer<typeof PreviewImportSchema>,
 ) {
   const buf = Buffer.from(input.contentBase64, "base64");
+  if (buf.byteLength > MAX_IMPORT_BYTES) {
+    throw new AppError(
+      "IMPORT_FILE_TOO_LARGE",
+      `Import file exceeds maximum bounded size (${Math.round(MAX_IMPORT_BYTES / (1024 * 1024))} MB)`,
+      413,
+    );
+  }
   const fileHash = sha256Hex(buf);
   const format =
     input.format === "AUTO" ? detectFormat(input.fileName) : input.format;
@@ -367,6 +392,37 @@ export async function createAndPreviewImportBatch(
     affectedDates: [...affectedDates].sort(),
   };
 
+  const orgRow = await prisma.organization.findUnique({
+    where: { id: input.organizationId },
+    select: { timezone: true, businessDayBoundary: true },
+  });
+  const effectiveTz = input.timezone || orgRow?.timezone || "Africa/Cairo";
+  const effectiveBoundary = orgRow?.businessDayBoundary ?? "00:00";
+
+  // §19 Convert local date boundaries to exact half-open UTC `[local start, next day local start)`
+  let resolvedCoverageFrom: Date;
+  let resolvedCoverageTo: Date;
+  if (input.coverageFromDate && input.coverageToDate) {
+    const interval = localDateRangeToHalfOpenUtc(
+      input.coverageFromDate,
+      input.coverageToDate,
+      effectiveTz,
+      effectiveBoundary,
+    );
+    resolvedCoverageFrom = interval.startUtc;
+    resolvedCoverageTo = interval.endUtc;
+  } else {
+    resolvedCoverageFrom = new Date(input.coverageFromIso!);
+    resolvedCoverageTo = new Date(input.coverageToIso!);
+  }
+  if (resolvedCoverageTo <= resolvedCoverageFrom) {
+    throw new AppError(
+      "INVALID_COVERAGE_RANGE",
+      "Declared coverage end boundary must be after coverage start boundary",
+      422,
+    );
+  }
+
   const batch = await prisma.importBatch.create({
     data: {
       organizationId: input.organizationId,
@@ -377,10 +433,10 @@ export async function createAndPreviewImportBatch(
       detectedFormat: format,
       templateId: input.templateId ?? null,
       mapping: defaultMapping as Prisma.InputJsonValue,
-      timezone: input.timezone,
+      timezone: effectiveTz,
       defaultDeviceId: input.defaultDeviceId ?? null,
-      coverageFrom: new Date(input.coverageFromIso),
-      coverageTo: new Date(input.coverageToIso),
+      coverageFrom: resolvedCoverageFrom,
+      coverageTo: resolvedCoverageTo,
       coverageDeviceIds: input.coverageDeviceIds,
       stage: "PREVIEWED",
       isPreviewOnly: true,

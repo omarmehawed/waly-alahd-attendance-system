@@ -1,7 +1,7 @@
-# Hospital Management System (HMS) Integration Contract — v1
+# Hospital Management System (HMS) Integration Contract — v1.1
 
-> **Status**: Independent Versioned API & Signed Webhook Contract (`v1`)
-> **Architecture Boundary**: The Waly Al Ahd Workforce & Biometric System never connects to the Laravel HMS database and never polls HMS continuously. All communication uses HTTPS JSON payloads signed with HMAC-SHA256.
+> **Status**: Production Versioned REST API, Signed Export Package & Webhook Contract (`v1.1`)  
+> **Architecture Boundary**: The Waly Al Ahd Workforce & Biometric System never connects to the Laravel HMS database, never touches the HMS filesystem, and never polls HMS continuously. All communication uses HTTPS JSON payloads authenticated via Bearer API Key + HMAC-SHA256 signatures.
 
 ---
 
@@ -9,98 +9,92 @@
 
 | Domain | Authoritative System |
 |---|---|
-| Employee master identity (`hospital_staff_id`, `employee_code`), employment status, departments, job titles, financial salary calculation | **Laravel Hospital Management System (HMS)** |
-| Biometric devices, PIN mappings, attendance policies, rules, shifts/rosters, calendars, holidays, **attendance-affecting employee leaves**, work sessions, exceptions, approvals, and approved payroll attendance summaries | **Waly Al Ahd Workforce & Biometric System** |
+| Employee master identity (`hospital_staff_id`, `employee_code`), Arabic/English names, employment status, branches, departments, job titles, financial salary calculation | **Laravel Hospital Management System (HMS)** |
+| Biometric devices, PIN mappings, attendance policies, rules, work arrangements, shifts/rosters, calendars, holidays, attendance-affecting leaves, work sessions, exceptions, approvals, and approved payroll attendance summaries | **Waly Al Ahd Workforce & Biometric System** |
 
-Forbidden fields (never sent in either direction): patient data, medical records, national IDs, monetary salary amounts, or biometric templates.
-
----
-
-## 2. Request Signing & Replay Protection
-
-Every server-to-server webhook or batch request carries:
-
-- `X-Timestamp`: Unix epoch seconds (accepted skew: ±300 seconds)
-- `X-Signature`: `hex(HMAC_SHA256(SHARED_SECRET, "${timestamp}.${rawJsonBody}"))`
-- `Idempotency-Key` (or `event_id`): Globally unique string per logical event/export
+**Forbidden PII & Financial Fields (never transmitted in either direction):** `national_id`, `ssn`, `salary`, `basic_salary`, `net_salary`, `patient_id`, `medical_record`, `fingerprint_template`. Any accidental inclusion is automatically stripped before persistence.
 
 ---
 
-## 3. Inbound HMS → Workforce Signed Webhook
+## 2. Authentication, Request Signing & Replay Protection
+
+1. **Outbound Workforce → HMS Pull Requests (On-Demand Initial Sync & Health Test)**:
+   - `Authorization: Bearer <HMS_BRIDGE_API_KEY>` (or custom header configured in the Integration Center)
+   - `X-Timestamp`: Unix epoch seconds
+   - `X-Signature`: `hex(HMAC_SHA256(SHARED_SECRET, "${timestamp}.${rawBody}"))`
+2. **Inbound HMS → Workforce Webhooks & Signed Export Packages**:
+   - `X-Timestamp`: Unix epoch seconds (accepted skew: ±300 seconds)
+   - `X-Signature`: `hex(HMAC_SHA256(SHARED_SECRET, "${timestamp}.${rawJsonBody}"))`
+   - `Idempotency-Key` / `event_id`: Globally unique identifier per event
+
+---
+
+## 3. Laravel HMS Pull Endpoints Required for Initial Synchronization
+
+Implement the following read-only routes in Laravel (`routes/api.php` under prefix `/api/attendance-bridge/v1`):
+
+### 3.1 Health & Authentication Check
+- `GET /api/attendance-bridge/v1/health`
+- Response `200 OK`: `{ "ok": true, "service": "waly-hms-bridge", "contract_version": "v1.1" }`
+
+### 3.2 Organizational Catalogs
+- `GET /api/attendance-bridge/v1/branches` → `{ "data": [{ "branch_id": "1", "code": "MAIN", "name_en": "Main Campus", "name_ar": "المقر الرئيسي" }] }`
+- `GET /api/attendance-bridge/v1/departments` → `{ "data": [{ "department_id": "10", "branch_id": "1", "code": "ICU", "name_en": "Intensive Care", "name_ar": "العناية المركزة" }] }`
+- `GET /api/attendance-bridge/v1/job-titles` → `{ "data": [{ "hr_job_title_id": "5", "code": "RN", "name_en": "Registered Nurse", "name_ar": "ممرض قانوني" }] }`
+
+### 3.3 Paginated Employee Directory
+- `GET /api/attendance-bridge/v1/employees?cursor=<id>&limit=500`
+- Response `200 OK`:
+```json
+{
+  "data": [
+    {
+      "hospital_staff_id": "4021",
+      "employee_code": "EMP-4021",
+      "full_name": "Dr. Mohamed Ali",
+      "full_name_ar": "د. محمد علي",
+      "branch_id": "1",
+      "department_id": "10",
+      "hr_job_title_id": "5",
+      "staff_type": "MEDICAL",
+      "status": "active",
+      "employment_status": "ACTIVE",
+      "hire_date": "2023-05-01",
+      "work_schedule_mode": "SCHEDULED_ROSTER",
+      "expected_hours_per_month": 176,
+      "schedule_effective_from": "2026-01-01",
+      "updated_at": "2026-11-28T10:15:00Z",
+      "event_version": 14
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+### 3.4 Controlled Signed Export Package (Alternative When Networks Are Air-Gapped)
+If direct HTTPS pull is restricted by hospital firewall policy, Laravel may export a JSON bundle (`php artisan attendance:export-hr-directory`) matching `{ "contract_version": "v1.1", "branches": [...], "departments": [...], "job_titles": [...], "employees": [...] }`, optionally accompanied by `X-Timestamp` and `X-Signature`.
+
+---
+
+## 4. Inbound HMS → Workforce Real-Time Signed Webhooks
 
 - **Endpoint**: `POST /api/v1/webhooks/hospital-hr`
 - **Supported `event_type` values**:
-  `employee.created`, `employee.updated`, `employee.deactivated`, `employee.reactivated`, `employee.transferred`, `department.created`, `department.updated`, `branch.created`, `branch.updated`, `job_title.created`, `job_title.updated`
-
-### Employee Event Payload (`data`)
-
-```json
-{
-  "event_id": "evt_01J9XYZ...",
-  "event_type": "employee.updated",
-  "event_version": 14,
-  "occurred_at": "2026-11-28T10:15:00Z",
-  "organization_code": "WALY-HOSP",
-  "data": {
-    "hospital_staff_id": "HMS-4021",
-    "employee_code": "EMP-4021",
-    "full_name": "Dr. Mohamed Ali",
-    "full_name_ar": "د. محمد علي",
-    "department_id": "DEP-ER",
-    "branch_id": "BR-MAIN",
-    "hr_job_title_id": "JT-CONS",
-    "staff_type": "MEDICAL",
-    "employment_status": "ACTIVE",
-    "status": "active",
-    "hire_date": "2023-05-01",
-    "manager_id": "HMS-1002",
-    "updated_at": "2026-11-28T10:15:00Z",
-    "event_version": 14
-  }
-}
-```
-
-- **Required fields**: `hospital_staff_id`, `employee_code`, `full_name`, `status`, `updated_at`, `event_version`. All other fields are optional and mapped explicitly via `hr_field_mappings`.
-- **Ordering**: Events with `event_version <= employee.hrEventVersion` are safely acknowledged as `IGNORED_STALE` without overwriting newer state.
+  - `employee.created`
+  - `employee.updated`
+  - `employee.deactivated`
+  - `employee.reactivated`
+  - `employee.transferred` (records effective-dated `EmployeeOrgAssignment` department/branch transfer history)
+  - `branch.created`, `branch.updated`
+  - `department.created`, `department.updated`
+  - `job_title.created`, `job_title.updated`
+- **Ordering & Conflict Handling**:
+  - Events with `event_version <= employee.hrEventVersion` return `IGNORED_STALE`.
+  - If `employee_code` collides with a pre-existing standalone employee lacking `hospital_staff_id`, an actionable `HrSyncConflict` (`CODE_COLLISION`) is queued in the Integration Center for administrator review (`LINK_EXISTING` or `IGNORE`).
 
 ---
 
-## 4. Outbound Workforce → HMS Approved Payroll Summary Batch
+## 5. Outbound Workforce → HMS Approved Payroll Summary Batch
 
 - **Target**: `POST ${HOSPITAL_PAYROLL_API_URL}`
 - **Idempotency**: One batch per `(periodId, periodVersion)` with `Idempotency-Key: payroll:<periodId>:v<periodVersion>`.
-
-```json
-{
-  "export_batch_id": "01937...",
-  "idempotency_key": "01936...:v1",
-  "contract_version": "v1",
-  "attendance_period": "2026-11",
-  "period_version": 1,
-  "checksum": "sha256...",
-  "summaries": [
-    {
-      "hospital_staff_id": "HMS-4021",
-      "employee_code": "EMP-4021",
-      "attendance_period": "2026-11",
-      "period_from": "2026-11-01",
-      "period_to": "2026-11-30",
-      "required_work_seconds": 633600,
-      "actual_work_seconds": 640800,
-      "approved_work_seconds": 640800,
-      "scheduled_duty_seconds": 633600,
-      "attendance_days": 22,
-      "absence_days": 0,
-      "paid_leave_days": 0,
-      "unpaid_leave_days": 0,
-      "late_arrival_seconds": 600,
-      "number_of_late_shifts": 1,
-      "early_departure_seconds": 0,
-      "missing_seconds": 0,
-      "approved_overtime_seconds": 7200,
-      "attendance_approval_status": "APPROVED",
-      "period_version": 1
-    }
-  ]
-}
-```

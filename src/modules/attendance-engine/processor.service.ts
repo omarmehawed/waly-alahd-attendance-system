@@ -525,6 +525,25 @@ export async function processEmployeeAttendanceWindow(params: {
       completeness: c.completeness,
     }));
 
+    const rosterDayOverrides: Record<string, "DAY_OFF" | "FLEXIBLE_DAY"> = {};
+    const rosterFlexibleRequiredSec: Record<string, number> = {};
+    for (const r of rosters) {
+      const ymd = dateColToYmd(r.businessDate);
+      if (r.cellType === "DAY_OFF") {
+        rosterDayOverrides[ymd] = "DAY_OFF";
+      } else if (r.cellType === "FLEXIBLE_DAY") {
+        rosterDayOverrides[ymd] = "FLEXIBLE_DAY";
+        rosterFlexibleRequiredSec[ymd] = r.requiredSeconds;
+      }
+    }
+
+    const timedRosters = rosters.filter(
+      (r) =>
+        r.cellType === "SCHEDULED_SHIFT" &&
+        r.startAt !== null &&
+        r.endAt !== null,
+    );
+
     const engineInput: CanonicalEngineInput = {
       evaluationTimeUtc: evalTime.toISOString(),
       dateFrom: params.dateFrom,
@@ -533,7 +552,9 @@ export async function processEmployeeAttendanceWindow(params: {
       rawEvents: canonicalEvents,
       devicesById,
       policiesByDate,
-      shifts: rosters.map((r) => {
+      rosterDayOverrides,
+      rosterFlexibleRequiredSec,
+      shifts: timedRosters.map((r) => {
         const sv = r.shiftTemplateVersionId
           ? shiftVerMap.get(r.shiftTemplateVersionId)
           : undefined;
@@ -542,8 +563,8 @@ export async function processEmployeeAttendanceWindow(params: {
           shiftTemplateVersionId: r.shiftTemplateVersionId,
           shiftCode: r.shiftCode ?? "SHIFT",
           businessDate: dateColToYmd(r.businessDate),
-          startAtUtc: r.startAt.toISOString(),
-          endAtUtc: r.endAt.toISOString(),
+          startAtUtc: r.startAt!.toISOString(),
+          endAtUtc: r.endAt!.toISOString(),
           requiredSeconds: r.requiredSeconds,
           crossesMidnight: sv?.crossesMidnight ?? false,
           checkInWindowBeforeSec: sv?.checkInWindowBeforeSec ?? 7200,

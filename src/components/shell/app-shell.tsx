@@ -14,8 +14,10 @@ import type {
 import {
   Activity,
   AlertTriangle,
+  ArchiveRestore,
   BarChart3,
   Bell,
+  BookOpen,
   Building2,
   CalendarClock,
   CalendarOff,
@@ -23,6 +25,7 @@ import {
   ChevronRight,
   ClipboardCheck,
   Clock,
+  Compass,
   Cpu,
   Database,
   Fingerprint,
@@ -38,6 +41,7 @@ import {
   Radio,
   Scale,
   Settings,
+  ShieldCheck,
   Users,
   Workflow,
   X,
@@ -45,10 +49,14 @@ import {
 
 const ICON_MAP: Record<NavIconKey, ReactNode> = {
   dashboard: <LayoutDashboard className="w-4 h-4 shrink-0" />,
+  guide: <BookOpen className="w-4 h-4 shrink-0" />,
+  setup: <Compass className="w-4 h-4 shrink-0" />,
   employees: <Users className="w-4 h-4 shrink-0" />,
   organization: <Building2 className="w-4 h-4 shrink-0" />,
   devices: <Fingerprint className="w-4 h-4 shrink-0" />,
   sources: <Database className="w-4 h-4 shrink-0" />,
+  coverage: <ShieldCheck className="w-4 h-4 shrink-0" />,
+  migration: <ArchiveRestore className="w-4 h-4 shrink-0" />,
   transactions: <Activity className="w-4 h-4 shrink-0" />,
   attendance: <Clock className="w-4 h-4 shrink-0" />,
   shifts: <CalendarClock className="w-4 h-4 shrink-0" />,
@@ -80,6 +88,13 @@ export interface ShellHeaderInfo {
 }
 
 function isItemActive(pathname: string, item: NavItemDef): boolean {
+  if (
+    item.excludePrefixes?.some(
+      (ex) => pathname === ex || pathname.startsWith(`${ex}/`),
+    )
+  ) {
+    return false;
+  }
   return item.matchPrefixes.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
   );

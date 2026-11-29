@@ -297,4 +297,118 @@ test.describe("Waly Al Ahd Enterprise Frontend Refactoring & Visual QA (§20–�
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("mobile-sidebar")).toHaveCount(0);
   });
+
+  test("4. Functional Completion & Legacy Migration Modules: Split-Screen Roster Board, Cell Editor, Employee Profile, Hospital HR Sync, 17-Stage Migration & 16-Step Guided Setup", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1600, height: 960 });
+    await signInAsAdmin(page);
+
+    // Ensure Arabic RTL first to capture Arabic RTL screenshots of all new modules
+    const dir = await page.locator("html").getAttribute("dir");
+    if (dir !== "rtl") {
+      await page.getByTestId("locale-switcher").click();
+      await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    }
+
+    // 1. Getting Started Guide (AR RTL)
+    await page.goto("/getting-started");
+    await expect(page.locator("h1")).toBeVisible();
+    await expect(page.locator(".animate-pulse")).toHaveCount(0);
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, "13-getting-started-ar-rtl.png"),
+    });
+
+    // 2. 16-Step Guided Operational Workflow Setup Wizard (AR RTL)
+    await page.goto("/setup");
+    await expect(page.locator("h1")).toBeVisible();
+    await expect(page.locator(".animate-pulse")).toHaveCount(0);
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, "14-setup-16step-ar-rtl.png"),
+    });
+
+    // 3. Split-Screen Roster Board (Section A Scheduled + Section B Flexible + Cell Editor)
+    await page.goto("/workforce/shifts?tab=rosterBoard");
+    await expect(page.locator("h1")).toBeVisible();
+    await expect(page.locator(".animate-pulse")).toHaveCount(0);
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, "15-split-roster-ar-rtl.png"),
+    });
+
+    // Switch to English LTR to test interactive modals deterministically
+    await page.getByTestId("locale-switcher").click();
+    await expect(page.locator("html")).toHaveAttribute("dir", "ltr");
+
+    await expect(
+      page.getByText(/Section A — Scheduled Roster Workforce/i),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/Section B — Flexible & Open Workforce/i),
+    ).toBeVisible();
+
+    // Open Bulk Tools modal and close
+    await page.getByRole("button", { name: /Bulk Tools & Patterns/i }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+
+    // 4. Employee Attendance Profile & Direct Mode Transition Modal
+    await page.goto("/employees");
+    await expect(page.locator(".animate-pulse")).toHaveCount(0);
+    const firstEmpProfile = page.locator('table a[href^="/employees/"]').first();
+    await expect(firstEmpProfile).toBeVisible();
+    await firstEmpProfile.click();
+    await page.waitForURL("**/employees/**");
+    await expect(page.locator(".animate-pulse")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /Change Mode & Policy/i }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: /Change Mode & Policy/i }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // 5. Hospital HR Integration Center
+    await page.goto("/integrations/hospital-hr");
+    await expect(page.locator(".animate-pulse")).toHaveCount(0);
+    await page
+      .getByRole("button", { name: /Configure HMS Connection/i })
+      .click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // 6. 17-Stage Legacy Data Migration Center (EN LTR + AR RTL screenshot)
+    await page.goto("/admin/migration");
+    await expect(page.locator(".animate-pulse")).toHaveCount(0);
+    await expect(
+      page.getByText(/17-Stage Resumable Migration Pipeline/i),
+    ).toBeVisible();
+
+    // Switch back to Arabic RTL for final migration screenshot & zero-idle-traffic check
+    await page.getByTestId("locale-switcher").click();
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, "16-migration-center-ar-rtl.png"),
+    });
+
+    // Confirm zero continuous background HR/migration polling during idle window
+    await page.waitForTimeout(600);
+    const bgSyncRequests: string[] = [];
+    const listener = (req: { url: () => string }) => {
+      if (
+        req.url().includes("/api/v1/integrations") ||
+        req.url().includes("/api/v1/migration")
+      ) {
+        bgSyncRequests.push(req.url());
+      }
+    };
+    page.on("request", listener);
+    await page.waitForTimeout(3000);
+    page.off("request", listener);
+    expect(bgSyncRequests).toEqual([]);
+
+    expect(pageErrors).toEqual([]);
+  });
 });

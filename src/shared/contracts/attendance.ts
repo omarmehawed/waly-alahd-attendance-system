@@ -11,6 +11,7 @@ export const SourceKindSchema = z.enum([
   "MANUAL_FILE_IMPORT",
   "MANUAL_CORRECTION",
   "SIMULATION",
+  "LEGACY_MIGRATION",
 ]);
 export type SourceKindType = z.infer<typeof SourceKindSchema>;
 
@@ -638,6 +639,12 @@ export const CanonicalEngineInputSchema = z.object({
   calendarDayOverrides: z
     .record(z.string(), z.enum(["WORKING", "WEEKEND", "HOLIDAY", "SPECIAL"]))
     .default({}),
+  rosterDayOverrides: z
+    .record(z.string(), z.enum(["DAY_OFF", "FLEXIBLE_DAY"]))
+    .optional(),
+  rosterFlexibleRequiredSec: z
+    .record(z.string(), z.number().int().min(0))
+    .optional(),
 });
 export type CanonicalEngineInput = z.infer<typeof CanonicalEngineInputSchema>;
 

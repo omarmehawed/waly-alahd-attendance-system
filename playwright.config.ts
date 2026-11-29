@@ -30,6 +30,7 @@ export default defineConfig({
     timeout: 120_000,
     env: {
       ...process.env,
+      NEXT_DIST_DIR: ".next-e2e",
       NODE_ENV: "test",
       PORT: "3100",
       DATABASE_URL: TEST_DB_URL,

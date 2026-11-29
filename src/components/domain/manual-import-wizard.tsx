@@ -74,7 +74,10 @@ export function ManualImportWizard() {
         fetch("/api/v1/devices").then((r) => r.json()),
         fetch("/api/v1/imports").then((r) => r.json()),
       ]);
-      if (o.ok) setOrgId(o.data.id);
+      if (o.ok) {
+        setOrgId(o.data.id);
+        if (o.data.timezone) setTimezone(o.data.timezone);
+      }
       if (d.ok) setDevices(d.data.rows ?? []);
       if (im.ok) {
         setTemplates(im.data.templates ?? []);
@@ -89,19 +92,25 @@ export function ManualImportWizard() {
     void loadAll();
   }, [loadAll]);
 
-  function onFilePicked(e: ChangeEvent<HTMLInputElement>) {
+  async function onFilePicked(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 25 * 1024 * 1024) {
+      toast("error", tc("operationFailed"));
+      return;
+    }
     setFileName(file.name);
     const ext = file.name.split(".").pop()?.toUpperCase() ?? "DAT";
     setDetectedFormat(ext);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result ?? "");
-      const b64 = result.includes(",") ? result.split(",")[1]! : result;
-      setFileBase64(b64);
-    };
-    reader.readAsDataURL(file);
+    // Memory-efficient chunked ArrayBuffer -> Base64 encoding (§20)
+    const buffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    const chunks: string[] = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+    }
+    setFileBase64(btoa(chunks.join("")));
   }
 
   async function runPreview(e: FormEvent) {
@@ -127,8 +136,8 @@ export function ManualImportWizard() {
             templateId: templateId || null,
             timezone,
             defaultDeviceId: defaultDeviceId || null,
-            coverageFromIso: `${coverageFrom}T00:00:00.000Z`,
-            coverageToIso: `${coverageTo}T23:59:59.000Z`,
+            coverageFromDate: coverageFrom,
+            coverageToDate: coverageTo,
             coverageDeviceIds: defaultDeviceId ? [defaultDeviceId] : [],
           },
         }),

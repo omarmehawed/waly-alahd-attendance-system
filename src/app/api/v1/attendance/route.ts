@@ -34,10 +34,23 @@ export const GET = apiHandler(
     const toObj = new Date(`${toYmd}T00:00:00.000Z`);
 
     if (query.mode === "sessions") {
+      const scopedEmployees = actor.isSuperAdmin
+        ? null
+        : await prisma.employee.findMany({
+            where: {
+              ...scope,
+              ...(query.employeeId ? { id: query.employeeId } : {}),
+            },
+            select: { id: true },
+            take: 2000,
+          });
       const sessions = await prisma.workSession.findMany({
         where: {
           businessDate: { gte: fromObj, lte: toObj },
           ...(query.employeeId ? { employeeId: query.employeeId } : {}),
+          ...(scopedEmployees
+            ? { employeeId: { in: scopedEmployees.map((e) => e.id) } }
+            : {}),
         },
         orderBy: [{ businessDate: "desc" }, { startAt: "desc" }],
         take: query.limit,

@@ -1,12 +1,12 @@
 "use client";
 
 import {
-  DndContext,
-  useDraggable,
-  useDroppable,
-  type DragEndEvent,
-} from "@dnd-kit/core";
-import { Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+  Suspense,
+  useCallback,
+  useEffect,
+  useState,
+  type FormEvent,
+} from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import {
@@ -17,190 +17,196 @@ import {
   Tabs,
   FormField,
   Input,
+  Select,
+  Textarea,
   Switch,
   Skeleton,
 } from "@/components/ui/enterprise";
-import { Modal, ConfirmDialog } from "@/components/ui/overlays";
+import { Modal, Drawer, RowActionsMenu } from "@/components/ui/overlays";
 import { DataTable } from "@/components/ui/data-table";
 import { useToast } from "@/components/ui/toast";
 import { useEnumTranslator } from "@/i18n/enums";
+import {
+  SplitScreenRosterBoard,
+  type RosterShiftTemplate,
+} from "@/components/domain/split-screen-roster-board";
 
-interface ShiftTpl {
-  id: string;
+interface ShiftTemplateFormState {
+  id?: string;
   code: string;
   name: string;
-  nameAr: string | null;
+  nameAr: string;
   color: string;
-  status: string;
-  versions?: Array<Record<string, unknown>>;
+  startTime: string;
+  endTime: string;
+  hours: number;
+  crossesMidnight: boolean;
+  businessDateRule: "START_DATE" | "END_DATE" | "MAJORITY";
+  checkInBeforeMin: number;
+  checkInAfterMin: number;
+  checkOutBeforeMin: number;
+  checkOutAfterMin: number;
+  graceInMin: number;
+  graceOutMin: number;
+  maxDurationHours: number;
+  effectiveFrom: string;
+  effectiveTo: string;
+  policyId: string;
+  notes: string;
 }
 
-interface RosterItem {
-  id: string;
-  employeeId: string;
-  businessDate: string;
-  shiftCode: string | null;
-  status: string;
-}
-
-function DraggableShiftChip({
-  shift,
-  label,
-}: {
-  shift: ShiftTpl;
-  label: string;
-}) {
-  const { attributes, listeners, setNodeRef, transform } = useDraggable({
-    id: `shift:${shift.id}`,
-    data: { shiftId: shift.id },
-  });
-  const style = transform
-    ? { transform: `translate3d(${transform.x}px, ${transform.y}px, 0)` }
-    : undefined;
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      {...listeners}
-      {...attributes}
-      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white shadow-2xs text-xs font-semibold flex items-center gap-2 cursor-grab select-none"
-    >
-      <span
-        className="w-2.5 h-2.5 rounded-full"
-        style={{ backgroundColor: shift.color }}
-      />
-      <span className="font-mono">{shift.code}</span>
-      <span className="text-slate-500 font-normal">{label}</span>
-    </div>
-  );
-}
-
-function DroppableRosterCell({
-  cellId,
-  items,
-  onQuickClick,
-}: {
-  cellId: string;
-  items: RosterItem[];
-  onQuickClick: () => void;
-}) {
-  const { isOver, setNodeRef } = useDroppable({ id: cellId });
-  return (
-    <td
-      ref={setNodeRef}
-      onClick={onQuickClick}
-      className={`p-1.5 border border-slate-200 align-top min-w-28 h-14 transition-colors cursor-pointer ${
-        isOver ? "bg-emerald-50 border-emerald-400" : "hover:bg-slate-50"
-      }`}
-    >
-      <div className="space-y-1">
-        {items.map((it) => (
-          <div
-            key={it.id}
-            className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] flex items-center justify-between gap-1"
-          >
-            <span className="font-mono font-semibold text-emerald-900">
-              {it.shiftCode ?? "—"}
-            </span>
-            <StatusBadge value={it.status} />
-          </div>
-        ))}
-      </div>
-    </td>
-  );
-}
-
-function ShiftsWorkspace() {
+function ShiftsAndRosterWorkspace() {
   const t = useTranslations("shifts");
+  const te = useTranslations("employees");
   const tc = useTranslations("common");
-  const { localizedName } = useEnumTranslator();
+  const { localizedName, formatDateTime } = useEnumTranslator();
   const { toast } = useToast();
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  const activeTab = searchParams.get("tab") ?? "templates";
+  const activeTab = searchParams.get("tab") ?? "rosterBoard";
   const setTab = (next: string) => {
     const p = new URLSearchParams(searchParams.toString());
     p.set("tab", next);
     router.replace(`/workforce/shifts?${p.toString()}`, { scroll: false });
   };
 
-  const today = new Date().toISOString().slice(0, 10);
   const [orgId, setOrgId] = useState("");
   const [loading, setLoading] = useState(true);
-  const [weekStart, setWeekStart] = useState(today);
-  const [templates, setTemplates] = useState<ShiftTpl[]>([]);
-  const [selectedShiftId, setSelectedShiftId] = useState("");
-  const [employees, setEmployees] = useState<
-    Array<{
-      id: string;
-      employeeCode: string;
-      fullName: string;
-      fullNameAr: string | null;
-    }>
-  >([]);
-  const [roster, setRoster] = useState<RosterItem[]>([]);
-  const [calendars, setCalendars] = useState<Array<Record<string, unknown>>>([]);
-
-  const [shiftModal, setShiftModal] = useState<{
-    code: string;
-    name: string;
-    nameAr: string;
-    color: string;
-    startTime: string;
-    endTime: string;
-    hours: number;
-    graceMinutes: number;
-    crossesMidnight: boolean;
-  } | null>(null);
-
-  const [batchConfirm, setBatchConfirm] = useState<
-    "PUBLISH" | "UNDO_DRAFTS" | null
-  >(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const weekDates = useMemo(() => {
-    const [y, m, d] = weekStart.split("-").map(Number);
-    return Array.from({ length: 7 }, (_, i) => {
-      const dt = new Date(Date.UTC(y!, m! - 1, d! + i));
-      return dt.toISOString().slice(0, 10);
-    });
-  }, [weekStart]);
+  const [templates, setTemplates] = useState<RosterShiftTemplate[]>([]);
+  const [rosterGroups, setRosterGroups] = useState<
+    Array<Record<string, unknown>>
+  >([]);
+  const [policies, setPolicies] = useState<
+    Array<{ id: string; code: string; name: string; nameAr: string | null }>
+  >([]);
+  const [branches, setBranches] = useState<
+    Array<{ id: string; code: string; nameEn: string; nameAr: string }>
+  >([]);
+  const [departments, setDepartments] = useState<
+    Array<{ id: string; code: string; nameEn: string; nameAr: string }>
+  >([]);
+  const [calendars, setCalendars] = useState<Array<Record<string, unknown>>>([]);
 
-  const dateTo = weekDates[6]!;
+  const [shiftModal, setShiftModal] = useState<ShiftTemplateFormState | null>(
+    null,
+  );
+  const [duplicateModal, setDuplicateModal] = useState<{
+    source: RosterShiftTemplate;
+    newCode: string;
+    newName: string;
+    newNameAr: string;
+  } | null>(null);
+  const [versionDrawer, setVersionDrawer] =
+    useState<RosterShiftTemplate | null>(null);
 
-  const loadAll = useCallback(async () => {
+  const [rosterGroupModal, setRosterGroupModal] = useState<{
+    id?: string;
+    code: string;
+    nameEn: string;
+    nameAr: string;
+    departmentId: string;
+    branchId: string;
+    color: string;
+    description: string;
+  } | null>(null);
+
+  const loadCatalogs = useCallback(async () => {
     try {
-      const [o, e, s, c] = await Promise.all([
+      const [o, b, d, s, c] = await Promise.all([
         fetch("/api/v1/organizations").then((r) => r.json()),
-        fetch("/api/v1/employees?limit=40&statusFilter=active").then((r) =>
-          r.json(),
-        ),
-        fetch(`/api/v1/shifts?dateFrom=${weekStart}&dateTo=${dateTo}`).then(
-          (r) => r.json(),
-        ),
+        fetch("/api/v1/branches").then((r) => r.json()),
+        fetch("/api/v1/departments").then((r) => r.json()),
+        fetch("/api/v1/shifts?pageSize=10").then((r) => r.json()),
         fetch("/api/v1/calendars").then((r) => r.json()),
       ]);
       if (o.ok) setOrgId(o.data.id);
-      if (e.ok) setEmployees(e.data.rows ?? []);
+      if (b.ok) setBranches(b.data ?? []);
+      if (d.ok) setDepartments(d.data?.rows ?? d.data ?? []);
       if (s.ok) {
-        const tpls: ShiftTpl[] = s.data.templates ?? [];
-        setTemplates(tpls);
-        if (!selectedShiftId && tpls[0]) setSelectedShiftId(tpls[0].id);
-        setRoster(s.data.roster ?? []);
+        setTemplates(s.data.templates ?? []);
+        setRosterGroups(s.data.rosterGroups ?? []);
+        setPolicies(s.data.policies ?? []);
       }
       if (c.ok) setCalendars(c.data.calendars ?? []);
     } finally {
       setLoading(false);
     }
-  }, [weekStart, dateTo, selectedShiftId]);
+  }, []);
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    void loadCatalogs();
+  }, [loadCatalogs]);
 
-  async function saveShiftTemplate(e: FormEvent) {
+  function openCreateTemplate() {
+    setShiftModal({
+      code: "",
+      name: "",
+      nameAr: "",
+      color: "#059669",
+      startTime: "08:00",
+      endTime: "16:00",
+      hours: 8,
+      crossesMidnight: false,
+      businessDateRule: "START_DATE",
+      checkInBeforeMin: 120,
+      checkInAfterMin: 240,
+      checkOutBeforeMin: 240,
+      checkOutAfterMin: 240,
+      graceInMin: 15,
+      graceOutMin: 0,
+      maxDurationHours: 16,
+      effectiveFrom: "2026-01-01",
+      effectiveTo: "",
+      policyId: "",
+      notes: "",
+    });
+  }
+
+  function openEditTemplate(tpl: RosterShiftTemplate) {
+    const v = (tpl.versions?.[0] ?? {}) as Record<string, unknown>;
+    setShiftModal({
+      id: tpl.id,
+      code: tpl.code,
+      name: tpl.name,
+      nameAr: tpl.nameAr ?? "",
+      color: tpl.color,
+      startTime: String(v.startTime ?? "08:00"),
+      endTime: String(v.endTime ?? "16:00"),
+      hours: v.durationSeconds
+        ? Math.round((Number(v.durationSeconds) / 3600) * 10) / 10
+        : 8,
+      crossesMidnight: Boolean(v.crossesMidnight),
+      businessDateRule:
+        (v.businessDateRule as "START_DATE" | "END_DATE" | "MAJORITY") ??
+        "START_DATE",
+      checkInBeforeMin: Math.round(
+        Number(v.checkInWindowBeforeSec ?? 7200) / 60,
+      ),
+      checkInAfterMin: Math.round(
+        Number(v.checkInWindowAfterSec ?? 14_400) / 60,
+      ),
+      checkOutBeforeMin: Math.round(
+        Number(v.checkOutWindowBeforeSec ?? 14_400) / 60,
+      ),
+      checkOutAfterMin: Math.round(
+        Number(v.checkOutWindowAfterSec ?? 14_400) / 60,
+      ),
+      graceInMin: Math.round(Number(v.graceInSec ?? 900) / 60),
+      graceOutMin: Math.round(Number(v.graceOutSec ?? 0) / 60),
+      maxDurationHours: Math.round(Number(v.maxDurationSec ?? 57_600) / 3600),
+      effectiveFrom: v.effectiveFrom
+        ? String(v.effectiveFrom).slice(0, 10)
+        : "2026-01-01",
+      effectiveTo: v.effectiveTo ? String(v.effectiveTo).slice(0, 10) : "",
+      policyId: v.policyId ? String(v.policyId) : "",
+      notes: String(tpl.notes ?? v.notes ?? ""),
+    });
+  }
+
+  async function submitSaveTemplate(e: FormEvent) {
     e.preventDefault();
     if (!shiftModal || !orgId) return;
     setSubmitting(true);
@@ -211,6 +217,7 @@ function ShiftsWorkspace() {
         body: JSON.stringify({
           op: "SAVE_TEMPLATE",
           data: {
+            ...(shiftModal.id ? { id: shiftModal.id } : {}),
             organizationId: orgId,
             code: shiftModal.code,
             name: shiftModal.name,
@@ -218,10 +225,23 @@ function ShiftsWorkspace() {
             color: shiftModal.color,
             startTime: shiftModal.startTime,
             endTime: shiftModal.endTime,
-            durationSeconds: shiftModal.hours * 3600,
+            durationSeconds: Math.round(shiftModal.hours * 3600),
             crossesMidnight: shiftModal.crossesMidnight,
-            graceInSec: shiftModal.graceMinutes * 60,
-            maxDurationSec: Math.max(57_600, (shiftModal.hours + 4) * 3600),
+            businessDateRule: shiftModal.businessDateRule,
+            checkInWindowBeforeSec: shiftModal.checkInBeforeMin * 60,
+            checkInWindowAfterSec: shiftModal.checkInAfterMin * 60,
+            checkOutWindowBeforeSec: shiftModal.checkOutBeforeMin * 60,
+            checkOutWindowAfterSec: shiftModal.checkOutAfterMin * 60,
+            graceInSec: shiftModal.graceInMin * 60,
+            graceOutSec: shiftModal.graceOutMin * 60,
+            maxDurationSec: Math.max(
+              3600,
+              Math.round(shiftModal.maxDurationHours * 3600),
+            ),
+            effectiveFrom: shiftModal.effectiveFrom,
+            effectiveTo: shiftModal.effectiveTo || null,
+            policyId: shiftModal.policyId || null,
+            notes: shiftModal.notes || null,
           },
         }),
       }).then((r) => r.json());
@@ -231,63 +251,26 @@ function ShiftsWorkspace() {
       }
       toast("success", tc("operationSucceeded"));
       setShiftModal(null);
-      await loadAll();
+      await loadCatalogs();
     } finally {
       setSubmitting(false);
     }
   }
 
-  async function assignToCell(
-    employeeId: string,
-    ymd: string,
-    shiftId: string,
-  ) {
-    if (!shiftId || !orgId) return;
-    const res = await fetch("/api/v1/shifts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        op: "ASSIGN_ROSTER",
-        data: {
-          organizationId: orgId,
-          employeeIds: [employeeId],
-          dates: [ymd],
-          shiftTemplateId: shiftId,
-          publishImmediately: false,
-        },
-      }),
-    }).then((r) => r.json());
-    if (!res.ok) {
-      toast("error", res.error?.message ?? tc("operationFailed"));
-      return;
-    }
-    await loadAll();
-  }
-
-  function handleDragEnd(ev: DragEndEvent) {
-    const overId = ev.over?.id ? String(ev.over.id) : null;
-    const shiftId = String(ev.active.data.current?.shiftId ?? "");
-    if (!overId || !shiftId || !overId.startsWith("cell:")) return;
-    const [, employeeId, ymd] = overId.split(":");
-    if (employeeId && ymd) {
-      void assignToCell(employeeId, ymd, shiftId);
-    }
-  }
-
-  async function runBatchAction(
-    action: "PUBLISH" | "UNDO_DRAFTS" | "COPY_PREVIOUS_WEEK",
-  ) {
+  async function submitDuplicateTemplate(e: FormEvent) {
+    e.preventDefault();
+    if (!duplicateModal) return;
     setSubmitting(true);
     try {
       const res = await fetch("/api/v1/shifts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          op: "BATCH_ACTION",
-          organizationId: orgId,
-          dateFrom: weekStart,
-          dateTo,
-          action,
+          op: "DUPLICATE_TEMPLATE",
+          templateId: duplicateModal.source.id,
+          newCode: duplicateModal.newCode,
+          newName: duplicateModal.newName,
+          newNameAr: duplicateModal.newNameAr || null,
         }),
       }).then((r) => r.json());
       if (!res.ok) {
@@ -295,8 +278,69 @@ function ShiftsWorkspace() {
         return;
       }
       toast("success", tc("operationSucceeded"));
-      setBatchConfirm(null);
-      await loadAll();
+      setDuplicateModal(null);
+      await loadCatalogs();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function toggleTemplateStatus(
+    tpl: RosterShiftTemplate,
+    nextStatus: "ACTIVE" | "ARCHIVED",
+  ) {
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/v1/shifts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "SET_TEMPLATE_STATUS",
+          templateId: tpl.id,
+          status: nextStatus,
+        }),
+      }).then((r) => r.json());
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
+      }
+      toast("success", tc("operationSucceeded"));
+      await loadCatalogs();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function submitRosterGroup(e: FormEvent) {
+    e.preventDefault();
+    if (!rosterGroupModal || !orgId) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/v1/shifts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "SAVE_ROSTER_GROUP",
+          data: {
+            ...(rosterGroupModal.id ? { id: rosterGroupModal.id } : {}),
+            organizationId: orgId,
+            code: rosterGroupModal.code,
+            nameEn: rosterGroupModal.nameEn,
+            nameAr: rosterGroupModal.nameAr,
+            departmentId: rosterGroupModal.departmentId || null,
+            branchId: rosterGroupModal.branchId || null,
+            color: rosterGroupModal.color,
+            description: rosterGroupModal.description || null,
+          },
+        }),
+      }).then((r) => r.json());
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
+      }
+      toast("success", tc("operationSucceeded"));
+      setRosterGroupModal(null);
+      await loadCatalogs();
     } finally {
       setSubmitting(false);
     }
@@ -308,23 +352,27 @@ function ShiftsWorkspace() {
         title={t("title")}
         subtitle={t("subtitle")}
         actions={
-          <Button
-            onClick={() =>
-              setShiftModal({
-                code: "",
-                name: "",
-                nameAr: "",
-                color: "#059669",
-                startTime: "08:00",
-                endTime: "16:00",
-                hours: 8,
-                graceMinutes: 15,
-                crossesMidnight: false,
-              })
-            }
-          >
-            {t("addShift")}
-          </Button>
+          <>
+            {activeTab === "rosterGroups" && (
+              <Button
+                variant="secondary"
+                onClick={() =>
+                  setRosterGroupModal({
+                    code: "",
+                    nameEn: "",
+                    nameAr: "",
+                    departmentId: "",
+                    branchId: "",
+                    color: "#0f766e",
+                    description: "",
+                  })
+                }
+              >
+                {t("addRosterGroup")}
+              </Button>
+            )}
+            <Button onClick={openCreateTemplate}>{t("addShift")}</Button>
+          </>
         }
       />
 
@@ -332,16 +380,16 @@ function ShiftsWorkspace() {
         value={activeTab}
         onChange={setTab}
         items={[
+          { key: "rosterBoard", label: t("tabs.rosterBoard") },
           {
             key: "templates",
             label: t("tabs.templates"),
             badge: templates.length,
           },
-          { key: "rosterBoard", label: t("tabs.rosterBoard") },
           {
-            key: "assignments",
-            label: t("tabs.assignments"),
-            badge: roster.length,
+            key: "rosterGroups",
+            label: te("rosterGroup"),
+            badge: rosterGroups.length,
           },
           {
             key: "calendars",
@@ -353,6 +401,12 @@ function ShiftsWorkspace() {
 
       {loading ? (
         <Skeleton className="h-72 w-full" />
+      ) : activeTab === "rosterBoard" ? (
+        <SplitScreenRosterBoard
+          orgId={orgId}
+          branches={branches}
+          departments={departments}
+        />
       ) : activeTab === "templates" ? (
         <DataCard title={t("tabs.templates")}>
           <DataTable
@@ -390,7 +444,9 @@ function ShiftsWorkspace() {
                   return ver ? (
                     <span className="font-mono text-xs">
                       {String(ver.startTime)} → {String(ver.endTime)} (
-                      {Math.round(Number(ver.durationSeconds) / 3600)}h)
+                      {Math.round((Number(ver.durationSeconds) / 3600) * 10) /
+                        10}
+                      h)
                     </span>
                   ) : (
                     "—"
@@ -398,163 +454,137 @@ function ShiftsWorkspace() {
                 },
               },
               {
+                key: "grace",
+                header: t("graceInMinutes"),
+                render: (tpl) => {
+                  const ver = tpl.versions?.[0];
+                  return ver ? (
+                    <span className="font-mono text-xs">
+                      +{Math.round(Number(ver.graceInSec ?? 0) / 60)}m / -
+                      {Math.round(Number(ver.graceOutSec ?? 0) / 60)}m
+                    </span>
+                  ) : (
+                    "—"
+                  );
+                },
+              },
+              {
+                key: "ver",
+                header: tc("version"),
+                render: (tpl) => (
+                  <span className="font-mono text-xs">
+                    v{String(tpl.versions?.[0]?.version ?? 1)}
+                  </span>
+                ),
+              },
+              {
                 key: "status",
                 header: tc("status"),
                 render: (tpl) => <StatusBadge value={tpl.status} />,
               },
+              {
+                key: "actions",
+                header: tc("actions"),
+                align: "end",
+                render: (tpl) => (
+                  <RowActionsMenu
+                    items={[
+                      {
+                        key: "edit",
+                        label: tc("edit"),
+                        onClick: () => openEditTemplate(tpl),
+                      },
+                      {
+                        key: "duplicate",
+                        label: t("duplicateTemplate"),
+                        onClick: () =>
+                          setDuplicateModal({
+                            source: tpl,
+                            newCode: `${tpl.code}-COPY`,
+                            newName: `${tpl.name} (Copy)`,
+                            newNameAr: tpl.nameAr ? `${tpl.nameAr} (نسخة)` : "",
+                          }),
+                      },
+                      {
+                        key: "versions",
+                        label: t("viewVersions"),
+                        onClick: () => setVersionDrawer(tpl),
+                      },
+                      {
+                        key: "archive",
+                        label:
+                          tpl.status === "ARCHIVED"
+                            ? tc("activate")
+                            : tc("archive"),
+                        onClick: () =>
+                          void toggleTemplateStatus(
+                            tpl,
+                            tpl.status === "ARCHIVED" ? "ACTIVE" : "ARCHIVED",
+                          ),
+                      },
+                    ]}
+                  />
+                ),
+              },
             ]}
           />
         </DataCard>
-      ) : activeTab === "rosterBoard" ? (
-        <DndContext onDragEnd={handleDragEnd}>
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
-              <div className="flex items-center gap-2 text-xs">
-                <span className="font-medium text-slate-600">
-                  {t("weekStarting")}:
-                </span>
-                <input
-                  type="date"
-                  value={weekStart}
-                  onChange={(e) => setWeekStart(e.target.value)}
-                  className="h-9 rounded-lg border border-slate-300 px-3 text-xs font-mono"
-                />
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => void runBatchAction("COPY_PREVIOUS_WEEK")}
-                >
-                  {t("copyPreviousWeek")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setBatchConfirm("UNDO_DRAFTS")}
-                >
-                  {t("undoDrafts")}
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => setBatchConfirm("PUBLISH")}
-                >
-                  {t("publishSchedule")}
-                </Button>
-              </div>
-            </div>
-
-            <DataCard title={t("shiftPalette")}>
-              <div className="flex flex-wrap items-center gap-2">
-                {templates.map((sh) => (
-                  <div
-                    key={sh.id}
-                    onClick={() => setSelectedShiftId(sh.id)}
-                    className={
-                      selectedShiftId === sh.id
-                        ? "ring-2 ring-emerald-600 rounded-lg"
-                        : ""
-                    }
-                  >
-                    <DraggableShiftChip
-                      shift={sh}
-                      label={localizedName(sh.nameAr, sh.name)}
-                    />
-                  </div>
-                ))}
-              </div>
-            </DataCard>
-
-            <DataCard title={`${weekStart} → ${dateTo}`}>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50 text-slate-700">
-                      <th className="p-2 border border-slate-200 text-start min-w-44">
-                        {tc("name")}
-                      </th>
-                      {weekDates.map((d) => (
-                        <th
-                          key={d}
-                          className="p-2 border border-slate-200 font-mono"
-                        >
-                          {d}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {employees.map((emp) => (
-                      <tr key={emp.id}>
-                        <td className="p-2 border border-slate-200 font-medium">
-                          <div className="font-mono text-[11px] text-slate-500">
-                            {emp.employeeCode}
-                          </div>
-                          <div>{localizedName(emp.fullNameAr, emp.fullName)}</div>
-                        </td>
-                        {weekDates.map((ymd) => {
-                          const items = roster.filter(
-                            (r) =>
-                              r.employeeId === emp.id &&
-                              r.businessDate.slice(0, 10) === ymd,
-                          );
-                          return (
-                            <DroppableRosterCell
-                              key={`${emp.id}:${ymd}`}
-                              cellId={`cell:${emp.id}:${ymd}`}
-                              items={items}
-                              onQuickClick={() =>
-                                void assignToCell(emp.id, ymd, selectedShiftId)
-                              }
-                            />
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </DataCard>
-          </div>
-        </DndContext>
-      ) : activeTab === "assignments" ? (
-        <DataCard title={t("tabs.assignments")}>
+      ) : activeTab === "rosterGroups" ? (
+        <DataCard title={te("rosterGroup")}>
           <DataTable
-            data={roster}
-            rowKey={(r) => r.id}
+            data={rosterGroups}
+            rowKey={(rg) => String(rg.id)}
             columns={[
               {
-                key: "date",
-                header: tc("date"),
-                render: (r) => (
-                  <span className="font-mono text-xs">
-                    {r.businessDate.slice(0, 10)}
+                key: "code",
+                header: tc("code"),
+                render: (rg) => (
+                  <span className="inline-flex items-center gap-2 font-mono font-bold">
+                    <span
+                      className="w-3 h-3 rounded-full"
+                      style={{ backgroundColor: String(rg.color ?? "#0f766e") }}
+                    />
+                    {String(rg.code)}
                   </span>
                 ),
               },
               {
-                key: "emp",
+                key: "name",
                 header: tc("name"),
-                render: (r) => {
-                  const emp = employees.find((e) => e.id === r.employeeId);
-                  return emp
-                    ? `${emp.employeeCode} — ${localizedName(emp.fullNameAr, emp.fullName)}`
-                    : "—";
-                },
-              },
-              {
-                key: "shift",
-                header: t("tabs.templates"),
-                render: (r) => (
-                  <span className="font-mono font-semibold">
-                    {r.shiftCode ?? "—"}
-                  </span>
-                ),
+                render: (rg) =>
+                  localizedName(rg.nameAr as string, rg.nameEn as string),
               },
               {
                 key: "status",
                 header: tc("status"),
-                render: (r) => <StatusBadge value={r.status} />,
+                render: (rg) => <StatusBadge value={String(rg.status)} />,
+              },
+              {
+                key: "actions",
+                header: tc("actions"),
+                align: "end",
+                render: (rg) => (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      setRosterGroupModal({
+                        id: String(rg.id),
+                        code: String(rg.code),
+                        nameEn: String(rg.nameEn),
+                        nameAr: String(rg.nameAr),
+                        departmentId: rg.departmentId
+                          ? String(rg.departmentId)
+                          : "",
+                        branchId: rg.branchId ? String(rg.branchId) : "",
+                        color: String(rg.color ?? "#0f766e"),
+                        description: String(rg.description ?? ""),
+                      })
+                    }
+                  >
+                    {tc("edit")}
+                  </Button>
+                ),
               },
             ]}
           />
@@ -589,34 +619,17 @@ function ShiftsWorkspace() {
         </DataCard>
       )}
 
-      {/* Add Shift Template Modal */}
+      {/* Full 15-Parameter Shift Template Create / Edit Modal (§07) */}
       <Modal
         open={Boolean(shiftModal)}
         onClose={() => setShiftModal(null)}
-        title={t("addShift")}
-        size="lg"
+        title={shiftModal?.id ? tc("edit") : t("addShift")}
+        size="xl"
         loading={submitting}
-        footer={
-          <>
-            <Button
-              variant="secondary"
-              disabled={submitting}
-              onClick={() => setShiftModal(null)}
-            >
-              {tc("cancel")}
-            </Button>
-            <Button type="submit" form="shift-form" loading={submitting}>
-              {tc("save")}
-            </Button>
-          </>
-        }
+        onSubmit={submitSaveTemplate}
       >
         {shiftModal && (
-          <form
-            id="shift-form"
-            onSubmit={saveShiftTemplate}
-            className="grid grid-cols-1 sm:grid-cols-2 gap-4"
-          >
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <FormField label={tc("code")} required>
               <Input
                 required
@@ -624,16 +637,6 @@ function ShiftsWorkspace() {
                 onChange={(e) =>
                   setShiftModal({ ...shiftModal, code: e.target.value })
                 }
-              />
-            </FormField>
-            <FormField label={t("colorTag")}>
-              <input
-                type="color"
-                value={shiftModal.color}
-                onChange={(e) =>
-                  setShiftModal({ ...shiftModal, color: e.target.value })
-                }
-                className="h-9 w-full rounded-lg border border-slate-300 bg-white p-1"
               />
             </FormField>
             <FormField label={tc("nameAr")} required>
@@ -652,6 +655,17 @@ function ShiftsWorkspace() {
                 onChange={(e) =>
                   setShiftModal({ ...shiftModal, name: e.target.value })
                 }
+              />
+            </FormField>
+
+            <FormField label={t("colorTag")}>
+              <input
+                type="color"
+                value={shiftModal.color}
+                onChange={(e) =>
+                  setShiftModal({ ...shiftModal, color: e.target.value })
+                }
+                className="h-9 w-full rounded-lg border border-slate-300 bg-white p-1"
               />
             </FormField>
             <FormField label={t("startTime")} required>
@@ -674,11 +688,13 @@ function ShiftsWorkspace() {
                 }
               />
             </FormField>
+
             <FormField label={t("durationHours")} required>
               <Input
                 type="number"
-                min={1}
-                max={24}
+                min={0.5}
+                max={48}
+                step={0.5}
                 required
                 value={shiftModal.hours}
                 onChange={(e) =>
@@ -689,56 +705,367 @@ function ShiftsWorkspace() {
                 }
               />
             </FormField>
-            <FormField label={t("graceInMinutes")}>
+            <FormField label={t("maxDurationHours")}>
               <Input
                 type="number"
-                min={0}
-                value={shiftModal.graceMinutes}
+                min={1}
+                max={48}
+                value={shiftModal.maxDurationHours}
                 onChange={(e) =>
                   setShiftModal({
                     ...shiftModal,
-                    graceMinutes: Number(e.target.value),
+                    maxDurationHours: Number(e.target.value),
                   })
                 }
               />
             </FormField>
-            <div className="sm:col-span-2">
+            <div className="flex items-end pb-1.5">
               <Switch
                 checked={shiftModal.crossesMidnight}
-                onChange={(next) =>
-                  setShiftModal({ ...shiftModal, crossesMidnight: next })
+                onChange={(v) =>
+                  setShiftModal({ ...shiftModal, crossesMidnight: v })
                 }
                 label={t("crossesMidnight")}
               />
             </div>
-          </form>
+
+            <FormField label={t("checkInBeforeMin")}>
+              <Input
+                type="number"
+                min={0}
+                value={shiftModal.checkInBeforeMin}
+                onChange={(e) =>
+                  setShiftModal({
+                    ...shiftModal,
+                    checkInBeforeMin: Number(e.target.value),
+                  })
+                }
+              />
+            </FormField>
+            <FormField label={t("checkInAfterMin")}>
+              <Input
+                type="number"
+                min={0}
+                value={shiftModal.checkInAfterMin}
+                onChange={(e) =>
+                  setShiftModal({
+                    ...shiftModal,
+                    checkInAfterMin: Number(e.target.value),
+                  })
+                }
+              />
+            </FormField>
+            <FormField label={t("graceInMinutes")}>
+              <Input
+                type="number"
+                min={0}
+                value={shiftModal.graceInMin}
+                onChange={(e) =>
+                  setShiftModal({
+                    ...shiftModal,
+                    graceInMin: Number(e.target.value),
+                  })
+                }
+              />
+            </FormField>
+
+            <FormField label={t("checkOutBeforeMin")}>
+              <Input
+                type="number"
+                min={0}
+                value={shiftModal.checkOutBeforeMin}
+                onChange={(e) =>
+                  setShiftModal({
+                    ...shiftModal,
+                    checkOutBeforeMin: Number(e.target.value),
+                  })
+                }
+              />
+            </FormField>
+            <FormField label={t("checkOutAfterMin")}>
+              <Input
+                type="number"
+                min={0}
+                value={shiftModal.checkOutAfterMin}
+                onChange={(e) =>
+                  setShiftModal({
+                    ...shiftModal,
+                    checkOutAfterMin: Number(e.target.value),
+                  })
+                }
+              />
+            </FormField>
+            <FormField label={t("graceOutMinutes")}>
+              <Input
+                type="number"
+                min={0}
+                value={shiftModal.graceOutMin}
+                onChange={(e) =>
+                  setShiftModal({
+                    ...shiftModal,
+                    graceOutMin: Number(e.target.value),
+                  })
+                }
+              />
+            </FormField>
+
+            <FormField label={tc("effectiveFrom")} required>
+              <Input
+                type="date"
+                required
+                value={shiftModal.effectiveFrom}
+                onChange={(e) =>
+                  setShiftModal({
+                    ...shiftModal,
+                    effectiveFrom: e.target.value,
+                  })
+                }
+              />
+            </FormField>
+            <FormField label={tc("effectiveTo")}>
+              <Input
+                type="date"
+                value={shiftModal.effectiveTo}
+                onChange={(e) =>
+                  setShiftModal({ ...shiftModal, effectiveTo: e.target.value })
+                }
+              />
+            </FormField>
+            <FormField label={te("assignedPolicy")}>
+              <Select
+                value={shiftModal.policyId}
+                onChange={(e) =>
+                  setShiftModal({ ...shiftModal, policyId: e.target.value })
+                }
+              >
+                <option value="">{tc("none")}</option>
+                {policies.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.code} — {localizedName(p.nameAr, p.name)}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
+
+            <FormField label={tc("notes")} className="sm:col-span-3">
+              <Textarea
+                rows={2}
+                value={shiftModal.notes}
+                onChange={(e) =>
+                  setShiftModal({ ...shiftModal, notes: e.target.value })
+                }
+              />
+            </FormField>
+          </div>
         )}
       </Modal>
 
-      <ConfirmDialog
-        open={Boolean(batchConfirm)}
-        onClose={() => setBatchConfirm(null)}
-        title={
-          batchConfirm === "PUBLISH"
-            ? t("publishSchedule")
-            : t("undoDrafts")
-        }
-        description={`${weekStart} → ${dateTo}`}
-        confirmLabel={tc("confirm")}
-        tone={batchConfirm === "UNDO_DRAFTS" ? "danger" : "primary"}
+      {/* Duplicate Shift Template Modal */}
+      <Modal
+        open={Boolean(duplicateModal)}
+        onClose={() => setDuplicateModal(null)}
+        title={t("duplicateTemplate")}
         loading={submitting}
-        onConfirm={async () => {
-          if (batchConfirm) await runBatchAction(batchConfirm);
-        }}
-      />
+        onSubmit={submitDuplicateTemplate}
+      >
+        {duplicateModal && (
+          <div className="space-y-4">
+            <FormField label={tc("code")} required>
+              <Input
+                required
+                value={duplicateModal.newCode}
+                onChange={(e) =>
+                  setDuplicateModal({
+                    ...duplicateModal,
+                    newCode: e.target.value,
+                  })
+                }
+              />
+            </FormField>
+            <FormField label={tc("nameAr")} required>
+              <Input
+                required
+                value={duplicateModal.newNameAr}
+                onChange={(e) =>
+                  setDuplicateModal({
+                    ...duplicateModal,
+                    newNameAr: e.target.value,
+                  })
+                }
+              />
+            </FormField>
+            <FormField label={tc("nameEn")} required>
+              <Input
+                required
+                value={duplicateModal.newName}
+                onChange={(e) =>
+                  setDuplicateModal({
+                    ...duplicateModal,
+                    newName: e.target.value,
+                  })
+                }
+              />
+            </FormField>
+          </div>
+        )}
+      </Modal>
+
+      {/* Roster Group Create / Edit Modal */}
+      <Modal
+        open={Boolean(rosterGroupModal)}
+        onClose={() => setRosterGroupModal(null)}
+        title={t("addRosterGroup")}
+        loading={submitting}
+        onSubmit={submitRosterGroup}
+      >
+        {rosterGroupModal && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <FormField label={tc("code")} required>
+                <Input
+                  required
+                  value={rosterGroupModal.code}
+                  onChange={(e) =>
+                    setRosterGroupModal({
+                      ...rosterGroupModal,
+                      code: e.target.value,
+                    })
+                  }
+                />
+              </FormField>
+              <FormField label={t("colorTag")}>
+                <input
+                  type="color"
+                  value={rosterGroupModal.color}
+                  onChange={(e) =>
+                    setRosterGroupModal({
+                      ...rosterGroupModal,
+                      color: e.target.value,
+                    })
+                  }
+                  className="h-9 w-full rounded-lg border border-slate-300 bg-white p-1"
+                />
+              </FormField>
+              <FormField label={tc("nameAr")} required>
+                <Input
+                  required
+                  value={rosterGroupModal.nameAr}
+                  onChange={(e) =>
+                    setRosterGroupModal({
+                      ...rosterGroupModal,
+                      nameAr: e.target.value,
+                    })
+                  }
+                />
+              </FormField>
+              <FormField label={tc("nameEn")} required>
+                <Input
+                  required
+                  value={rosterGroupModal.nameEn}
+                  onChange={(e) =>
+                    setRosterGroupModal({
+                      ...rosterGroupModal,
+                      nameEn: e.target.value,
+                    })
+                  }
+                />
+              </FormField>
+              <FormField label={te("department")}>
+                <Select
+                  value={rosterGroupModal.departmentId}
+                  onChange={(e) =>
+                    setRosterGroupModal({
+                      ...rosterGroupModal,
+                      departmentId: e.target.value,
+                    })
+                  }
+                >
+                  <option value="">{tc("none")}</option>
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.code} — {localizedName(d.nameAr, d.nameEn)}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+              <FormField label={te("branch")}>
+                <Select
+                  value={rosterGroupModal.branchId}
+                  onChange={(e) =>
+                    setRosterGroupModal({
+                      ...rosterGroupModal,
+                      branchId: e.target.value,
+                    })
+                  }
+                >
+                  <option value="">{tc("none")}</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.code} — {localizedName(b.nameAr, b.nameEn)}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+            </div>
+            <FormField label={tc("description")}>
+              <Input
+                value={rosterGroupModal.description}
+                onChange={(e) =>
+                  setRosterGroupModal({
+                    ...rosterGroupModal,
+                    description: e.target.value,
+                  })
+                }
+              />
+            </FormField>
+          </div>
+        )}
+      </Modal>
+
+      {/* Shift Template Historical Versions Drawer (§07) */}
+      <Drawer
+        open={Boolean(versionDrawer)}
+        onClose={() => setVersionDrawer(null)}
+        title={
+          versionDrawer
+            ? `${versionDrawer.code} — ${t("viewVersions")}`
+            : t("viewVersions")
+        }
+      >
+        {versionDrawer && (
+          <div className="space-y-3 text-xs">
+            {(versionDrawer.versions ?? []).map((v, idx) => (
+              <div
+                key={String(v.id ?? idx)}
+                className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1"
+              >
+                <div className="flex items-center justify-between font-bold text-slate-900">
+                  <span>v{String(v.version)}</span>
+                  <span className="font-mono text-slate-500">
+                    {formatDateTime(String(v.createdAt))}
+                  </span>
+                </div>
+                <div className="font-mono">
+                  {String(v.startTime)} → {String(v.endTime)} (
+                  {Math.round(Number(v.durationSeconds) / 3600)}h)
+                </div>
+                <div className="text-slate-600">
+                  {tc("effectiveFrom")}:{" "}
+                  {String(v.effectiveFrom).slice(0, 10)}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Drawer>
     </div>
   );
 }
 
 export default function ShiftTemplatesPage() {
   return (
-    <Suspense fallback={<Skeleton className="h-72 w-full" />}>
-      <ShiftsWorkspace />
+    <Suspense fallback={<Skeleton className="h-96 w-full" />}>
+      <ShiftsAndRosterWorkspace />
     </Suspense>
   );
 }

@@ -1,162 +1,394 @@
-import Link from "next/link";
-import { notFound } from "next/navigation";
-import { getLocale, getTranslations } from "next-intl/server";
-import { getPrisma } from "@/infrastructure/db/prisma";
+"use client";
+
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useState,
+  type FormEvent,
+} from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useTranslations } from "next-intl";
 import {
   PageHeader,
   Breadcrumb,
   DataCard,
   StatCard,
+  Button,
   StatusBadge,
+  Tabs,
+  FormField,
+  Input,
+  Select,
+  Textarea,
+  Skeleton,
   EmptyState,
   formatSecondsHm,
 } from "@/components/ui/enterprise";
+import { Modal, TechnicalDetails } from "@/components/ui/overlays";
+import { DataTable } from "@/components/ui/data-table";
+import { useToast } from "@/components/ui/toast";
+import { useEnumTranslator } from "@/i18n/enums";
 
-const PROFILE_TAB_KEYS = [
-  "info",
-  "org",
-  "mapping",
-  "policies",
-  "schedule",
-  "timeline",
-  "daily",
-  "monthly",
-  "punches",
-  "sessions",
-  "leaves",
-  "exceptions",
-  "overtime",
-  "adjustments",
-  "audit",
-] as const;
+function EmployeeProfileWorkspace() {
+  const params = useParams<{ id: string }>();
+  const employeeId = String(params.id);
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const activeTab = searchParams.get("tab") ?? "overview";
 
-export default async function EmployeeProfilePage({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ id: string }>;
-  searchParams: Promise<{ tab?: string }>;
-}) {
-  const { id } = await params;
-  const { tab = "info" } = await searchParams;
-  const locale = await getLocale();
-  const t = await getTranslations("employees");
-  const tc = await getTranslations("common");
-  const ta = await getTranslations("attendance");
-  const ts = await getTranslations("statuses");
+  const t = useTranslations("employees");
+  const tc = useTranslations("common");
+  const ta = useTranslations("attendance");
+  const { localizedName, formatDateTime, formatNumber } = useEnumTranslator();
+  const { toast } = useToast();
 
-  const prisma = getPrisma();
-  const emp = await prisma.employee.findUnique({
-    where: { id },
-    include: {
-      deviceMappings: { orderBy: { validFrom: "desc" } },
-      groups: { include: { group: true } },
-      statusHistory: { orderBy: { effectiveAt: "desc" }, take: 20 },
-    },
-  });
-  if (!emp) notFound();
+  const setTab = (next: string) => {
+    const p = new URLSearchParams(searchParams.toString());
+    p.set("tab", next);
+    router.replace(`/employees/${employeeId}?${p.toString()}`, {
+      scroll: false,
+    });
+  };
 
-  const [
-    branch,
-    dept,
-    jobTitle,
-    policies,
-    rosters,
-    results,
-    rawPunches,
-    sessions,
-    leaves,
-    exceptions,
-    adjustments,
-    audits,
-  ] = await Promise.all([
-    emp.branchId
-      ? prisma.branch.findUnique({ where: { id: emp.branchId } })
-      : null,
-    emp.departmentId
-      ? prisma.department.findUnique({ where: { id: emp.departmentId } })
-      : null,
-    emp.jobTitleId
-      ? prisma.jobTitle.findUnique({ where: { id: emp.jobTitleId } })
-      : null,
-    prisma.policyAssignment.findMany({
-      where: {
-        organizationId: emp.organizationId,
-        OR: [
-          { scopeType: "EMPLOYEE", scopeId: emp.id },
-          { scopeType: "ORGANIZATION", scopeId: emp.organizationId },
-        ],
-      },
-      include: { policy: true },
-    }),
-    prisma.rosterAssignment.findMany({
-      where: { employeeId: emp.id },
-      orderBy: { businessDate: "desc" },
-      take: 30,
-    }),
-    prisma.attendanceResult.findMany({
-      where: { employeeId: emp.id },
-      orderBy: { businessDate: "desc" },
-      take: 31,
-    }),
-    prisma.rawPunchEvent.findMany({
-      where: { resolvedEmployeeId: emp.id },
-      orderBy: { occurredAt: "desc" },
-      take: 50,
-    }),
-    prisma.workSession.findMany({
-      where: { employeeId: emp.id },
-      orderBy: { businessDate: "desc" },
-      take: 40,
-    }),
-    prisma.employeeLeave.findMany({
-      where: { employeeId: emp.id },
-      orderBy: { dateFrom: "desc" },
-      take: 25,
-    }),
-    prisma.attendanceException.findMany({
-      where: { employeeId: emp.id },
-      orderBy: { createdAt: "desc" },
-      take: 30,
-    }),
-    prisma.attendanceAdjustment.findMany({
-      where: { employeeId: emp.id },
-      orderBy: { createdAt: "desc" },
-      take: 30,
-    }),
-    prisma.auditLog.findMany({
-      where: { entityId: emp.id },
-      orderBy: { createdAt: "desc" },
-      take: 30,
-    }),
-  ]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [profile, setProfile] = useState<Record<string, unknown> | null>(null);
 
-  const locName = (ar?: string | null, en?: string | null) =>
-    locale === "ar" ? ar || en || "—" : en || ar || "—";
+  const todayYmd = new Date().toISOString().slice(0, 10);
 
-  const fmtDate = (d: Date | null) =>
-    d
-      ? new Intl.DateTimeFormat(locale === "ar" ? "ar-EG" : "en-GB", {
-          dateStyle: "medium",
-          timeZone: "Africa/Cairo",
-        }).format(d)
-      : "—";
+  // Direct Profile Action Modals (§03)
+  const [arrangementModal, setArrangementModal] = useState<{
+    workMode: "SCHEDULED_ROSTER" | "FLEXIBLE" | "OPEN";
+    policyId: string;
+    rosterGroupId: string;
+    calendarId: string;
+    requiredDailyHours: string;
+    requiredWeeklyHours: string;
+    requiredMonthlyHours: string;
+    effectiveFrom: string;
+    reason: string;
+  } | null>(null);
 
-  const fmtDateTime = (d: Date | null) =>
-    d
-      ? new Intl.DateTimeFormat(locale === "ar" ? "ar-EG" : "en-GB", {
-          dateStyle: "short",
-          timeStyle: "short",
-          timeZone: "Africa/Cairo",
-        }).format(d)
-      : "—";
+  const [assignShiftModal, setAssignShiftModal] = useState<{
+    shiftTemplateId: string;
+    businessDate: string;
+    publishImmediately: boolean;
+  } | null>(null);
 
-  const totalWorkedSec = results.reduce((a, r) => a + r.workedSeconds, 0);
-  const totalOtSec = results.reduce((a, r) => a + r.overtimeSeconds, 0);
-  const totalLateSec = results.reduce((a, r) => a + r.lateSeconds, 0);
-  const absentDays = results.filter(
-    (r) => r.attendanceStatus === "ABSENT",
-  ).length;
+  const [pinModal, setPinModal] = useState<{
+    scopeType: "DEVICE" | "SOURCE_NAMESPACE";
+    deviceId: string;
+    namespace: string;
+    pin: string;
+  } | null>(null);
+
+  const [notesModal, setNotesModal] = useState<{
+    attendanceNotes: string;
+    calendarId: string;
+  } | null>(null);
+
+  const loadProfile = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/v1/employees/${employeeId}`).then((r) =>
+        r.json(),
+      );
+      if (res.ok) {
+        setProfile(res.data);
+      } else {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [employeeId, tc, toast]);
+
+  useEffect(() => {
+    void loadProfile();
+  }, [loadProfile]);
+
+  if (loading) {
+    return <Skeleton className="h-96 w-full" />;
+  }
+
+  if (!profile) {
+    return <EmptyState title={tc("noResultsTitle")} />;
+  }
+
+  const catalogs = (profile.catalogs ?? {}) as {
+    policies?: Array<{ id: string; code: string; name: string; nameAr: string | null }>;
+    rosterGroups?: Array<{ id: string; code: string; nameEn: string; nameAr: string }>;
+    calendars?: Array<{ id: string; code: string; name: string }>;
+    shiftTemplates?: Array<{ id: string; code: string; name: string; nameAr: string | null }>;
+    devices?: Array<{ id: string; code: string; name: string }>;
+  };
+
+  const branch = profile.branch as Record<string, unknown> | null;
+  const department = profile.department as Record<string, unknown> | null;
+  const jobTitle = profile.jobTitle as Record<string, unknown> | null;
+  const rosterGroup = profile.rosterGroup as Record<string, unknown> | null;
+  const calendar = profile.calendar as Record<string, unknown> | null;
+  const policyAssignments = (profile.policyAssignments ?? []) as Array<
+    Record<string, unknown>
+  >;
+  const workArrangements = (profile.workArrangements ?? []) as Array<
+    Record<string, unknown>
+  >;
+  const deviceMappings = (profile.deviceMappings ?? []) as Array<
+    Record<string, unknown>
+  >;
+  const rosters = (profile.rosters ?? []) as Array<Record<string, unknown>>;
+  const dailyResults = (profile.dailyResults ?? []) as Array<
+    Record<string, unknown>
+  >;
+  const legacySnapshots = (profile.legacySnapshots ?? []) as Array<
+    Record<string, unknown>
+  >;
+  const leaves = (profile.leaves ?? []) as Array<Record<string, unknown>>;
+  const exceptions = (profile.exceptions ?? []) as Array<
+    Record<string, unknown>
+  >;
+  const adjustments = (profile.adjustments ?? []) as Array<
+    Record<string, unknown>
+  >;
+  const audits = (profile.audits ?? []) as Array<Record<string, unknown>>;
+
+  const activePolicyObj = (policyAssignments[0]?.policy ?? null) as Record<
+    string,
+    unknown
+  > | null;
+
+  function openArrangementPreset(
+    presetMode?: "SCHEDULED_ROSTER" | "FLEXIBLE" | "OPEN",
+  ) {
+    const curMode =
+      presetMode ??
+      ((profile?.workMode as "SCHEDULED_ROSTER" | "FLEXIBLE" | "OPEN") ??
+        "SCHEDULED_ROSTER");
+    setArrangementModal({
+      workMode: curMode,
+      policyId: activePolicyObj ? String(activePolicyObj.id) : "",
+      rosterGroupId: profile?.rosterGroupId
+        ? String(profile.rosterGroupId)
+        : "",
+      calendarId: profile?.calendarId ? String(profile.calendarId) : "",
+      requiredDailyHours: profile?.requiredDailySeconds
+        ? String(Number(profile.requiredDailySeconds) / 3600)
+        : "8",
+      requiredWeeklyHours: profile?.requiredWeeklySeconds
+        ? String(Number(profile.requiredWeeklySeconds) / 3600)
+        : "",
+      requiredMonthlyHours: profile?.requiredMonthlySeconds
+        ? String(Number(profile.requiredMonthlySeconds) / 3600)
+        : "",
+      effectiveFrom: todayYmd,
+      reason: "",
+    });
+  }
+
+  async function submitArrangement(e: FormEvent) {
+    e.preventDefault();
+    if (!arrangementModal) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch(`/api/v1/employees/${employeeId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "CHANGE_ARRANGEMENT",
+          data: {
+            workMode: arrangementModal.workMode,
+            policyId: arrangementModal.policyId || null,
+            rosterGroupId: arrangementModal.rosterGroupId || null,
+            calendarId: arrangementModal.calendarId || null,
+            requiredDailySeconds: arrangementModal.requiredDailyHours
+              ? Math.round(Number(arrangementModal.requiredDailyHours) * 3600)
+              : null,
+            requiredWeeklySeconds: arrangementModal.requiredWeeklyHours
+              ? Math.round(Number(arrangementModal.requiredWeeklyHours) * 3600)
+              : null,
+            requiredMonthlySeconds: arrangementModal.requiredMonthlyHours
+              ? Math.round(Number(arrangementModal.requiredMonthlyHours) * 3600)
+              : null,
+            effectiveFrom: arrangementModal.effectiveFrom,
+            reason: arrangementModal.reason || undefined,
+          },
+        }),
+      }).then((r) => r.json());
+
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
+      }
+      toast("success", t("savedSuccess"));
+      setArrangementModal(null);
+      await loadProfile();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function submitAssignShift(e: FormEvent) {
+    e.preventDefault();
+    if (!assignShiftModal || !assignShiftModal.shiftTemplateId) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/v1/shifts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "ASSIGN_ROSTER",
+          data: {
+            organizationId: String(profile?.organizationId),
+            employeeIds: [employeeId],
+            dates: [assignShiftModal.businessDate],
+            shiftTemplateId: assignShiftModal.shiftTemplateId,
+            publishImmediately: assignShiftModal.publishImmediately,
+          },
+        }),
+      }).then((r) => r.json());
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
+      }
+      toast("success", tc("operationSucceeded"));
+      setAssignShiftModal(null);
+      await loadProfile();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function submitMapPin(e: FormEvent) {
+    e.preventDefault();
+    if (!pinModal) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/v1/mappings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          organizationId: String(profile?.organizationId),
+          employeeId,
+          scopeType: pinModal.scopeType,
+          deviceId:
+            pinModal.scopeType === "DEVICE" ? pinModal.deviceId : null,
+          namespace:
+            pinModal.scopeType === "SOURCE_NAMESPACE"
+              ? pinModal.namespace
+              : null,
+          pin: pinModal.pin,
+          recoverQuarantinedEvents: true,
+        }),
+      }).then((r) => r.json());
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
+      }
+      toast("success", tc("operationSucceeded"));
+      setPinModal(null);
+      await loadProfile();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function submitNotes(e: FormEvent) {
+    e.preventDefault();
+    if (!notesModal) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch(`/api/v1/employees/${employeeId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          attendanceNotes: notesModal.attendanceNotes || null,
+          calendarId: notesModal.calendarId || null,
+        }),
+      }).then((r) => r.json());
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
+      }
+      toast("success", t("savedSuccess"));
+      setNotesModal(null);
+      await loadProfile();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function downloadCsvExport(
+    op: "EXPORT_STATEMENT_CSV" | "EXPORT_SCHEDULE_CSV",
+  ) {
+    const resp = await fetch(`/api/v1/employees/${employeeId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ op }),
+    });
+    if (!resp.ok) {
+      toast("error", tc("operationFailed"));
+      return;
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download =
+      op === "EXPORT_STATEMENT_CSV"
+        ? `statement-${String(profile?.employeeCode)}.csv`
+        : `schedule-${String(profile?.employeeCode)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // Monthly grouping from dailyResults
+  const monthlyMap = new Map<
+    string,
+    {
+      month: string;
+      days: number;
+      workedSec: number;
+      requiredSec: number;
+      otSec: number;
+      lateSec: number;
+      absentDays: number;
+    }
+  >();
+  for (const r of dailyResults) {
+    const ym = String(r.businessDate).slice(0, 7);
+    const cur = monthlyMap.get(ym) ?? {
+      month: ym,
+      days: 0,
+      workedSec: 0,
+      requiredSec: 0,
+      otSec: 0,
+      lateSec: 0,
+      absentDays: 0,
+    };
+    cur.days += 1;
+    cur.workedSec += Number(r.workedSeconds ?? 0);
+    cur.requiredSec += Number(r.requiredSeconds ?? 0);
+    cur.otSec += Number(r.overtimeSeconds ?? 0);
+    cur.lateSec += Number(r.lateSeconds ?? 0);
+    if (r.attendanceStatus === "ABSENT") cur.absentDays += 1;
+    monthlyMap.set(ym, cur);
+  }
+  const monthlyRows = [...monthlyMap.values()];
+
+  const totalWorkedSec = dailyResults.reduce(
+    (a, r) => a + Number(r.workedSeconds ?? 0),
+    0,
+  );
+  const totalOtSec = dailyResults.reduce(
+    (a, r) => a + Number(r.overtimeSeconds ?? 0),
+    0,
+  );
+
+  const empDisplayName = localizedName(
+    profile.fullNameAr as string | null,
+    String(profile.fullName),
+  );
 
   return (
     <div className="space-y-6">
@@ -165,524 +397,1129 @@ export default async function EmployeeProfilePage({
           <Breadcrumb
             items={[
               { label: t("title"), href: "/employees" },
-              { label: `${locName(emp.fullNameAr, emp.fullName)} (${emp.employeeCode})` },
+              { label: `${empDisplayName} (${String(profile.employeeCode)})` },
             ]}
           />
         }
-        title={`${locName(emp.fullNameAr, emp.fullName)} (${emp.employeeCode})`}
+        title={`${empDisplayName} (${String(profile.employeeCode)})`}
         subtitle={
-          emp.hospitalStaffId
-            ? `${t("hospitalStaffId")}: ${emp.hospitalStaffId}`
-            : ts(emp.origin)
+          profile.hospitalStaffId
+            ? `${t("hospitalStaffId")}: ${String(profile.hospitalStaffId)}`
+            : undefined
         }
         actions={
           <>
-            <StatusBadge value={emp.origin} />
-            <StatusBadge value={emp.isActive ? "ACTIVE" : "INACTIVE"} />
-            <StatusBadge value={emp.employmentStatus} />
+            <StatusBadge value={String(profile.origin)} />
+            <StatusBadge value={String(profile.workMode ?? "SCHEDULED_ROSTER")} />
+            <StatusBadge
+              value={profile.isActive ? "ACTIVE" : "INACTIVE"}
+            />
           </>
         }
       />
 
-      {/* 15 Employee Profile Tabs */}
-      <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-white p-2 shadow-2xs">
-        {PROFILE_TAB_KEYS.map((key) => (
-          <Link
-            key={key}
-            href={`/employees/${emp.id}?tab=${key}`}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-              tab === key
-                ? "bg-emerald-700 text-white"
-                : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-            }`}
+      {/* Direct Employee Profile Action Bar (§03) */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+        <Button size="sm" onClick={() => openArrangementPreset()}>
+          {t("changeWorkModeAndPolicy")}
+        </Button>
+        {profile.workMode !== "SCHEDULED_ROSTER" ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => openArrangementPreset("SCHEDULED_ROSTER")}
           >
-            {t(`profileTabs.${key}`)}
-          </Link>
-        ))}
+            {t("moveToScheduledRoster")}
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => openArrangementPreset("FLEXIBLE")}
+          >
+            {t("moveToFlexibleAttendance")}
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() =>
+            setAssignShiftModal({
+              shiftTemplateId: catalogs.shiftTemplates?.[0]?.id ?? "",
+              businessDate: todayYmd,
+              publishImmediately: false,
+            })
+          }
+        >
+          {t("assignShiftDirect")}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            setPinModal({
+              scopeType:
+                (catalogs.devices?.length ?? 0) > 0
+                  ? "DEVICE"
+                  : "SOURCE_NAMESPACE",
+              deviceId: catalogs.devices?.[0]?.id ?? "",
+              namespace: "ZKBIO_TIME",
+              pin: "",
+            })
+          }
+        >
+          {t("mapPin")}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            setNotesModal({
+              attendanceNotes: String(profile.attendanceNotes ?? ""),
+              calendarId: profile.calendarId ? String(profile.calendarId) : "",
+            })
+          }
+        >
+          {t("editAttendanceSettings")}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => void downloadCsvExport("EXPORT_STATEMENT_CSV")}
+        >
+          {t("exportStatement")}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => void downloadCsvExport("EXPORT_SCHEDULE_CSV")}
+        >
+          {t("exportSchedule")}
+        </Button>
       </div>
 
-      {tab === "info" && (
+      {/* KPI Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <StatCard
+          label={t("workModeLabel")}
+          value={<StatusBadge value={String(profile.workMode ?? "SCHEDULED_ROSTER")} />}
+          subValue={
+            rosterGroup
+              ? `${String(rosterGroup.code)} — ${localizedName(rosterGroup.nameAr as string, rosterGroup.nameEn as string)}`
+              : t("noRosterGroup")
+          }
+          tone="emerald"
+        />
+        <StatCard
+          label={t("assignedPolicy")}
+          value={
+            activePolicyObj
+              ? localizedName(
+                  activePolicyObj.nameAr as string | null,
+                  String(activePolicyObj.name),
+                )
+              : tc("default")
+          }
+          subValue={
+            profile.scheduleEffectiveFrom
+              ? `${tc("effectiveFrom")}: ${String(profile.scheduleEffectiveFrom).slice(0, 10)}`
+              : undefined
+          }
+          tone="sky"
+        />
+        <StatCard
+          label={ta("workedHours")}
+          value={formatSecondsHm(totalWorkedSec)}
+          subValue={`${ta("overtime")}: ${formatSecondsHm(totalOtSec)}`}
+          tone="emerald"
+        />
+        <StatCard
+          label={t("activePins")}
+          value={formatNumber(
+            deviceMappings.filter((m) => !m.validTo).length,
+          )}
+          subValue={`${t("legacyArchiveCount")}: ${formatNumber(legacySnapshots.length)}`}
+          tone="slate"
+        />
+      </div>
+
+      <Tabs
+        value={activeTab}
+        onChange={setTab}
+        items={[
+          { key: "overview", label: t("profileTabs.info") },
+          {
+            key: "arrangements",
+            label: t("profileTabs.policies"),
+            badge: workArrangements.length,
+          },
+          {
+            key: "mapping",
+            label: t("profileTabs.mapping"),
+            badge: deviceMappings.length,
+          },
+          {
+            key: "schedule",
+            label: t("profileTabs.schedule"),
+            badge: rosters.length,
+          },
+          {
+            key: "daily",
+            label: t("profileTabs.daily"),
+            badge: dailyResults.length,
+          },
+          {
+            key: "monthly",
+            label: t("profileTabs.monthly"),
+            badge: monthlyRows.length,
+          },
+          {
+            key: "historical",
+            label: t("historicalArchiveTab"),
+            badge: legacySnapshots.length,
+          },
+          {
+            key: "leaves",
+            label: t("profileTabs.leaves"),
+            badge: leaves.length,
+          },
+          {
+            key: "exceptions",
+            label: t("profileTabs.exceptions"),
+            badge: exceptions.length + adjustments.length,
+          },
+          { key: "audit", label: t("profileTabs.audit"), badge: audits.length },
+        ]}
+      />
+
+      {activeTab === "overview" && (
         <DataCard title={t("profileTabs.info")}>
-          {emp.origin === "HOSPITAL_HR" && (
+          {profile.origin === "HOSPITAL_HR" && (
             <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900">
               {t("hrLockedNotice")}
             </div>
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
             <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{t("hospitalStaffId")}</div>
+              <div className="mt-1 font-mono font-bold text-slate-900">
+                {String(profile.hospitalStaffId ?? "—")}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
               <div className="text-slate-500">{t("employeeCode")}</div>
               <div className="mt-1 font-mono font-bold text-slate-900">
-                {emp.employeeCode}
+                {String(profile.employeeCode)}
               </div>
             </div>
             <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
               <div className="text-slate-500">{tc("nameAr")}</div>
               <div className="mt-1 font-semibold text-slate-900">
-                {emp.fullNameAr ?? "—"}
+                {String(profile.fullNameAr ?? "—")}
               </div>
             </div>
             <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
               <div className="text-slate-500">{tc("nameEn")}</div>
               <div className="mt-1 font-semibold text-slate-900">
-                {emp.fullName}
+                {String(profile.fullName)}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{t("branch")}</div>
+              <div className="mt-1 font-semibold text-slate-900">
+                {branch
+                  ? `${String(branch.code)} — ${localizedName(branch.nameAr as string, branch.nameEn as string)}`
+                  : "—"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{t("department")}</div>
+              <div className="mt-1 font-semibold text-slate-900">
+                {department
+                  ? `${String(department.code)} — ${localizedName(department.nameAr as string, department.nameEn as string)}`
+                  : "—"}
               </div>
             </div>
             <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
               <div className="text-slate-500">{t("jobTitle")}</div>
-              <div className="mt-1 font-medium text-slate-900">
-                {jobTitle ? locName(jobTitle.nameAr, jobTitle.nameEn) : "—"}
+              <div className="mt-1 font-semibold text-slate-900">
+                {jobTitle
+                  ? localizedName(
+                      jobTitle.nameAr as string,
+                      jobTitle.nameEn as string,
+                    )
+                  : "—"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{tc("status")}</div>
+              <div className="mt-1">
+                <StatusBadge value={String(profile.employmentStatus)} />
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{t("requiredWorkingHours")}</div>
+              <div className="mt-1 font-mono text-slate-900">
+                D:{" "}
+                {profile.requiredDailySeconds
+                  ? formatSecondsHm(Number(profile.requiredDailySeconds))
+                  : "—"}{" "}
+                · W:{" "}
+                {profile.requiredWeeklySeconds
+                  ? formatSecondsHm(Number(profile.requiredWeeklySeconds))
+                  : "—"}{" "}
+                · M:{" "}
+                {profile.requiredMonthlySeconds
+                  ? formatSecondsHm(Number(profile.requiredMonthlySeconds))
+                  : "—"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{t("assignedCalendar")}</div>
+              <div className="mt-1 font-semibold text-slate-900">
+                {calendar ? String(calendar.name) : tc("default")}
               </div>
             </div>
             <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
               <div className="text-slate-500">{t("hireDate")}</div>
-              <div className="mt-1 font-mono">{fmtDate(emp.hireDate)}</div>
-            </div>
-            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
-              <div className="text-slate-500">{t("terminationDate")}</div>
               <div className="mt-1 font-mono">
-                {fmtDate(emp.terminationDate)}
-              </div>
-            </div>
-            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
-              <div className="text-slate-500">{t("tabs.groups")}</div>
-              <div className="mt-1 font-medium">
-                {emp.groups
-                  .map((g) => locName(g.group.nameAr, g.group.nameEn))
-                  .join("، ") || tc("none")}
+                {profile.hireDate
+                  ? String(profile.hireDate).slice(0, 10)
+                  : "—"}
               </div>
             </div>
             <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
               <div className="text-slate-500">{t("attendanceNotes")}</div>
-              <div className="mt-1">{emp.attendanceNotes ?? "—"}</div>
+              <div className="mt-1">{String(profile.attendanceNotes ?? "—")}</div>
             </div>
           </div>
         </DataCard>
       )}
 
-      {tab === "org" && (
-        <DataCard title={t("profileTabs.org")}>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-            <div className="rounded-lg border border-slate-200 p-4">
-              <div className="text-slate-500">{t("branch")}</div>
-              <div className="mt-1 font-semibold text-slate-900">
-                {branch
-                  ? `${branch.code} — ${locName(branch.nameAr, branch.nameEn)}`
-                  : tc("none")}
-              </div>
-            </div>
-            <div className="rounded-lg border border-slate-200 p-4">
-              <div className="text-slate-500">{t("department")}</div>
-              <div className="mt-1 font-semibold text-slate-900">
-                {dept
-                  ? `${dept.code} — ${locName(dept.nameAr, dept.nameEn)}`
-                  : tc("none")}
-              </div>
-            </div>
-            <div className="rounded-lg border border-slate-200 p-4">
-              <div className="text-slate-500">{tc("status")}</div>
-              <div className="mt-1">
-                <StatusBadge value={emp.employmentStatus} />
-              </div>
-            </div>
-          </div>
-        </DataCard>
-      )}
+      {activeTab === "arrangements" && (
+        <div className="space-y-6">
+          <DataCard title={t("workArrangementsHistory")}>
+            <DataTable
+              data={workArrangements}
+              rowKey={(w) => String(w.id)}
+              columns={[
+                {
+                  key: "mode",
+                  header: t("workModeLabel"),
+                  render: (w) => <StatusBadge value={String(w.workMode)} />,
+                },
+                {
+                  key: "from",
+                  header: tc("effectiveFrom"),
+                  render: (w) => (
+                    <span className="font-mono text-xs">
+                      {String(w.effectiveFrom).slice(0, 10)}
+                    </span>
+                  ),
+                },
+                {
+                  key: "to",
+                  header: tc("effectiveTo"),
+                  render: (w) => (
+                    <span className="font-mono text-xs">
+                      {w.effectiveTo
+                        ? String(w.effectiveTo).slice(0, 10)
+                        : tc("active")}
+                    </span>
+                  ),
+                },
+                {
+                  key: "source",
+                  header: t("origin"),
+                  render: (w) => (
+                    <span className="text-xs">{String(w.source)}</span>
+                  ),
+                },
+                {
+                  key: "reason",
+                  header: tc("reason"),
+                  render: (w) => (
+                    <span className="text-xs text-slate-600">
+                      {String(w.reason ?? "—")}
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          </DataCard>
 
-      {tab === "mapping" && (
-        <DataCard
-          title={t("profileTabs.mapping")}
-          actions={
-            <Link
-              href="/employees?tab=biometricMapping"
-              className="text-xs font-semibold text-emerald-700 hover:underline"
-            >
-              {t("mapPin")}
-            </Link>
-          }
-        >
-          {emp.deviceMappings.length === 0 ? (
-            <EmptyState title={t("unmapped")} />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <tr>
-                    <th className="py-2.5 px-3 text-start">{t("devicePin")}</th>
-                    <th className="py-2.5 px-3 text-start">
-                      {t("mappingScope")}
-                    </th>
-                    <th className="py-2.5 px-3 text-start">
-                      {tc("effectiveFrom")}
-                    </th>
-                    <th className="py-2.5 px-3 text-start">{tc("status")}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {emp.deviceMappings.map((m) => (
-                    <tr key={m.id}>
-                      <td className="py-2.5 px-3 font-mono font-bold">
-                        {m.pin}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono">{m.scopeKey}</td>
-                      <td className="py-2.5 px-3 font-mono">
-                        {fmtDateTime(m.validFrom)}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <StatusBadge value={m.validTo ? "INACTIVE" : "ACTIVE"} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </DataCard>
-      )}
-
-      {tab === "policies" && (
-        <DataCard title={t("profileTabs.policies")}>
-          {policies.length === 0 ? (
-            <EmptyState title={tc("noResultsTitle")} />
-          ) : (
-            <ul className="space-y-2 text-xs">
-              {policies.map((p) => (
-                <li
-                  key={p.id}
-                  className="flex items-center justify-between rounded-lg border border-slate-200 px-3.5 py-2.5"
-                >
-                  <span>
-                    <strong className="font-mono">{p.policy.code}</strong> —{" "}
-                    {p.policy.name}
-                  </span>
-                  <StatusBadge value={p.scopeType} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </DataCard>
-      )}
-
-      {tab === "schedule" && (
-        <DataCard title={t("profileTabs.schedule")}>
-          {rosters.length === 0 ? (
-            <EmptyState title={tc("noResultsTitle")} />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <tr>
-                    <th className="py-2.5 px-3 text-start">{tc("date")}</th>
-                    <th className="py-2.5 px-3 text-start">
-                      {ta("scheduledShift")}
-                    </th>
-                    <th className="py-2.5 px-3 text-start">{tc("time")}</th>
-                    <th className="py-2.5 px-3 text-start">{tc("status")}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {rosters.map((r) => (
-                    <tr key={r.id}>
-                      <td className="py-2.5 px-3 font-mono">
-                        {r.businessDate.toISOString().slice(0, 10)}
-                      </td>
-                      <td className="py-2.5 px-3 font-semibold">
-                        {r.shiftCode ?? "—"}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono">
-                        {fmtDateTime(r.startAt)} → {fmtDateTime(r.endAt)}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <StatusBadge value={r.status} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </DataCard>
-      )}
-
-      {(tab === "daily" || tab === "timeline" || tab === "overtime") && (
-        <DataCard title={t(`profileTabs.${tab}`)}>
-          {results.length === 0 ? (
-            <EmptyState title={tc("noResultsTitle")} />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <tr>
-                    <th className="py-2.5 px-3 text-start">{tc("date")}</th>
-                    <th className="py-2.5 px-3 text-start">
-                      {ta("actualInOut")}
-                    </th>
-                    <th className="py-2.5 px-3 text-start">
-                      {ta("workedHours")} / {ta("requiredHours")}
-                    </th>
-                    <th className="py-2.5 px-3 text-start">
-                      {ta("lateness")}
-                    </th>
-                    <th className="py-2.5 px-3 text-start">{ta("overtime")}</th>
-                    <th className="py-2.5 px-3 text-start">{tc("status")}</th>
-                    <th className="py-2.5 px-3 text-start">
-                      {ta("completeness")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {results.map((r) => (
-                    <tr key={r.id}>
-                      <td className="py-2.5 px-3 font-mono">
-                        {r.businessDate.toISOString().slice(0, 10)}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono">
-                        {fmtDateTime(r.actualFirstIn)} →{" "}
-                        {fmtDateTime(r.actualLastOut)}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono">
-                        {formatSecondsHm(r.workedSeconds)} /{" "}
-                        {formatSecondsHm(r.requiredSeconds)}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono">
-                        {formatSecondsHm(r.lateSeconds)}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono">
-                        {formatSecondsHm(r.overtimeSeconds)}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <StatusBadge value={r.attendanceStatus} />
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div className="flex flex-wrap gap-1">
-                          <StatusBadge value={r.calculationStatus} />
-                          <StatusBadge value={r.completeness} />
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </DataCard>
-      )}
-
-      {tab === "monthly" && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <StatCard
-            label={ta("workedHours")}
-            value={formatSecondsHm(totalWorkedSec)}
-            tone="emerald"
-          />
-          <StatCard
-            label={ta("overtime")}
-            value={formatSecondsHm(totalOtSec)}
-            tone="sky"
-          />
-          <StatCard
-            label={ta("lateness")}
-            value={formatSecondsHm(totalLateSec)}
-            tone="amber"
-          />
-          <StatCard
-            label={ts("ABSENT")}
-            value={absentDays}
-            tone={absentDays > 0 ? "rose" : "emerald"}
-          />
+          <DataCard title={t("assignedPoliciesHistory")}>
+            <DataTable
+              data={policyAssignments}
+              rowKey={(p) => String(p.id)}
+              columns={[
+                {
+                  key: "pol",
+                  header: t("assignedPolicy"),
+                  render: (p) => {
+                    const pol = p.policy as Record<string, unknown> | null;
+                    return (
+                      <span className="font-semibold">
+                        {pol
+                          ? `${String(pol.code)} — ${localizedName(pol.nameAr as string, pol.name as string)}`
+                          : "—"}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: "scope",
+                  header: tc("scope"),
+                  render: (p) => <StatusBadge value={String(p.scopeType)} />,
+                },
+                {
+                  key: "from",
+                  header: tc("effectiveFrom"),
+                  render: (p) => (
+                    <span className="font-mono text-xs">
+                      {String(p.effectiveFrom).slice(0, 10)}
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          </DataCard>
         </div>
       )}
 
-      {tab === "punches" && (
-        <DataCard title={t("profileTabs.punches")}>
-          {rawPunches.length === 0 ? (
-            <EmptyState title={tc("noResultsTitle")} />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <tr>
-                    <th className="py-2.5 px-3 text-start">{tc("time")}</th>
-                    <th className="py-2.5 px-3 text-start">
-                      {t("devicePin")}
-                    </th>
-                    <th className="py-2.5 px-3 text-start">{t("origin")}</th>
-                    <th className="py-2.5 px-3 text-start">{tc("status")}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {rawPunches.map((p) => (
-                    <tr key={p.id}>
-                      <td className="py-2.5 px-3 font-mono">
-                        {fmtDateTime(p.occurredAt)}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono font-semibold">
-                        {p.devicePin}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <StatusBadge value={p.sourceKind} />
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <StatusBadge value={p.processingStatus} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </DataCard>
-      )}
-
-      {tab === "sessions" && (
-        <DataCard title={t("profileTabs.sessions")}>
-          {sessions.length === 0 ? (
-            <EmptyState title={tc("noResultsTitle")} />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <tr>
-                    <th className="py-2.5 px-3 text-start">{tc("date")}</th>
-                    <th className="py-2.5 px-3 text-start">
-                      {tc("name")}
-                    </th>
-                    <th className="py-2.5 px-3 text-start">{tc("time")}</th>
-                    <th className="py-2.5 px-3 text-start">{ta("workedHours")}</th>
-                    <th className="py-2.5 px-3 text-start">{tc("status")}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {sessions.map((s) => (
-                    <tr key={s.id}>
-                      <td className="py-2.5 px-3 font-mono">
-                        {s.businessDate.toISOString().slice(0, 10)}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <StatusBadge value={s.kind} />
-                      </td>
-                      <td className="py-2.5 px-3 font-mono">
-                        {fmtDateTime(s.startAt)} → {fmtDateTime(s.endAt)}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono">
-                        {formatSecondsHm(s.durationSeconds)}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <StatusBadge value={s.status} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </DataCard>
-      )}
-
-      {tab === "leaves" && (
-        <DataCard title={t("profileTabs.leaves")}>
-          {leaves.length === 0 ? (
-            <EmptyState title={tc("noResultsTitle")} />
-          ) : (
-            <ul className="space-y-2 text-xs">
-              {leaves.map((l) => (
-                <li
-                  key={l.id}
-                  className="flex items-center justify-between rounded-lg border border-slate-200 px-3.5 py-2.5"
-                >
-                  <span>
-                    <strong className="font-mono">
-                      {l.dateFrom.toISOString().slice(0, 10)} →{" "}
-                      {l.dateTo.toISOString().slice(0, 10)}
-                    </strong>{" "}
-                    {l.reason ? `— ${l.reason}` : ""}
+      {activeTab === "mapping" && (
+        <DataCard title={t("profileTabs.mapping")}>
+          <DataTable
+            data={deviceMappings}
+            rowKey={(m) => String(m.id)}
+            columns={[
+              {
+                key: "pin",
+                header: t("devicePin"),
+                render: (m) => (
+                  <span className="font-mono font-bold">{String(m.pin)}</span>
+                ),
+              },
+              {
+                key: "scope",
+                header: t("mappingScope"),
+                render: (m) => (
+                  <span className="font-mono text-xs">{String(m.scopeKey)}</span>
+                ),
+              },
+              {
+                key: "from",
+                header: tc("effectiveFrom"),
+                render: (m) => (
+                  <span className="font-mono text-xs">
+                    {formatDateTime(String(m.validFrom))}
                   </span>
-                  <StatusBadge value={l.status} />
-                </li>
-              ))}
-            </ul>
-          )}
+                ),
+              },
+              {
+                key: "status",
+                header: tc("status"),
+                render: (m) => (
+                  <StatusBadge value={m.validTo ? "INACTIVE" : "ACTIVE"} />
+                ),
+              },
+            ]}
+          />
         </DataCard>
       )}
 
-      {tab === "exceptions" && (
-        <DataCard title={t("profileTabs.exceptions")}>
-          {exceptions.length === 0 ? (
-            <EmptyState title={tc("noResultsTitle")} />
-          ) : (
-            <ul className="space-y-2 text-xs">
-              {exceptions.map((ex) => (
-                <li
-                  key={ex.id}
-                  className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 px-3.5 py-2.5"
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <StatusBadge value={ex.type} />
-                      <span className="font-mono text-slate-500">
-                        {ex.businessDate
-                          ? ex.businessDate.toISOString().slice(0, 10)
-                          : "—"}
-                      </span>
-                    </div>
-                    <div className="text-slate-700">{ex.explanation}</div>
+      {activeTab === "schedule" && (
+        <DataCard title={t("profileTabs.schedule")}>
+          <DataTable
+            data={rosters}
+            rowKey={(r) => String(r.id)}
+            columns={[
+              {
+                key: "date",
+                header: tc("date"),
+                render: (r) => (
+                  <span className="font-mono font-semibold">
+                    {String(r.businessDate).slice(0, 10)}
+                  </span>
+                ),
+              },
+              {
+                key: "cellType",
+                header: tc("type"),
+                render: (r) => (
+                  <StatusBadge
+                    value={String(r.cellType ?? "SCHEDULED_SHIFT")}
+                  />
+                ),
+              },
+              {
+                key: "code",
+                header: tc("code"),
+                render: (r) => (
+                  <span className="font-mono">{String(r.shiftCode ?? "—")}</span>
+                ),
+              },
+              {
+                key: "req",
+                header: ta("requiredHours"),
+                render: (r) => (
+                  <span className="font-mono">
+                    {formatSecondsHm(Number(r.requiredSeconds ?? 0))}
+                  </span>
+                ),
+              },
+              {
+                key: "status",
+                header: tc("status"),
+                render: (r) => <StatusBadge value={String(r.status)} />,
+              },
+            ]}
+          />
+        </DataCard>
+      )}
+
+      {activeTab === "daily" && (
+        <DataCard title={t("profileTabs.daily")}>
+          <DataTable
+            data={dailyResults}
+            rowKey={(r) => String(r.id)}
+            columns={[
+              {
+                key: "date",
+                header: tc("date"),
+                render: (r) => (
+                  <span className="font-mono font-semibold">
+                    {String(r.businessDate).slice(0, 10)}
+                  </span>
+                ),
+              },
+              {
+                key: "status",
+                header: tc("status"),
+                render: (r) => (
+                  <StatusBadge value={String(r.attendanceStatus)} />
+                ),
+              },
+              {
+                key: "worked",
+                header: ta("workedHours"),
+                render: (r) => (
+                  <span className="font-mono font-semibold">
+                    {formatSecondsHm(Number(r.workedSeconds ?? 0))}
+                  </span>
+                ),
+              },
+              {
+                key: "late",
+                header: ta("lateness"),
+                render: (r) => (
+                  <span className="font-mono">
+                    {formatSecondsHm(Number(r.lateSeconds ?? 0))}
+                  </span>
+                ),
+              },
+              {
+                key: "ot",
+                header: ta("overtime"),
+                render: (r) => (
+                  <span className="font-mono">
+                    {formatSecondsHm(Number(r.overtimeSeconds ?? 0))}
+                  </span>
+                ),
+              },
+            ]}
+          />
+        </DataCard>
+      )}
+
+      {activeTab === "monthly" && (
+        <DataCard title={t("profileTabs.monthly")}>
+          <DataTable
+            data={monthlyRows}
+            rowKey={(m) => m.month}
+            columns={[
+              {
+                key: "month",
+                header: tc("date"),
+                render: (m) => (
+                  <span className="font-mono font-bold">{m.month}</span>
+                ),
+              },
+              {
+                key: "days",
+                header: ta("daysCount"),
+                render: (m) => (
+                  <span className="font-mono">{formatNumber(m.days)}</span>
+                ),
+              },
+              {
+                key: "worked",
+                header: ta("workedHours"),
+                render: (m) => (
+                  <span className="font-mono font-semibold">
+                    {formatSecondsHm(m.workedSec)}
+                  </span>
+                ),
+              },
+              {
+                key: "req",
+                header: ta("requiredHours"),
+                render: (m) => (
+                  <span className="font-mono">
+                    {formatSecondsHm(m.requiredSec)}
+                  </span>
+                ),
+              },
+              {
+                key: "ot",
+                header: ta("overtime"),
+                render: (m) => (
+                  <span className="font-mono">{formatSecondsHm(m.otSec)}</span>
+                ),
+              },
+              {
+                key: "abs",
+                header: ta("absentDays"),
+                render: (m) => (
+                  <span className="font-mono">
+                    {formatNumber(m.absentDays)}
+                  </span>
+                ),
+              },
+            ]}
+          />
+        </DataCard>
+      )}
+
+      {activeTab === "historical" && (
+        <DataCard title={t("historicalArchiveTab")}>
+          <DataTable
+            data={legacySnapshots}
+            rowKey={(s) => String(s.id)}
+            columns={[
+              {
+                key: "date",
+                header: tc("date"),
+                render: (s) => (
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-semibold">
+                      {String(s.businessDate).slice(0, 10)}
+                    </span>
+                    <StatusBadge value="LEGACY_MIGRATION" />
                   </div>
-                  <StatusBadge value={ex.status} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </DataCard>
-      )}
-
-      {tab === "adjustments" && (
-        <DataCard title={t("profileTabs.adjustments")}>
-          {adjustments.length === 0 ? (
-            <EmptyState title={tc("noResultsTitle")} />
-          ) : (
-            <ul className="space-y-2 text-xs">
-              {adjustments.map((ad) => (
-                <li
-                  key={ad.id}
-                  className="flex items-center justify-between rounded-lg border border-slate-200 px-3.5 py-2.5"
-                >
-                  <span>
-                    <StatusBadge value={ad.kind} />{" "}
-                    <span className="ms-2 font-mono">
-                      {ad.businessDate.toISOString().slice(0, 10)}
-                    </span>{" "}
-                    — {ad.reason}
+                ),
+              },
+              {
+                key: "origStatus",
+                header: tc("status"),
+                render: (s) => (
+                  <StatusBadge
+                    value={String(s.mappedStatus ?? s.originalStatus)}
+                  />
+                ),
+              },
+              {
+                key: "worked",
+                header: ta("workedHours"),
+                render: (s) => (
+                  <span className="font-mono font-semibold">
+                    {formatSecondsHm(Number(s.originalWorkedSeconds ?? 0))}
                   </span>
-                  <StatusBadge value={ad.status} />
-                </li>
-              ))}
-            </ul>
-          )}
+                ),
+              },
+              {
+                key: "ot",
+                header: ta("overtime"),
+                render: (s) => (
+                  <span className="font-mono">
+                    {formatSecondsHm(Number(s.originalOvertimeSeconds ?? 0))}
+                  </span>
+                ),
+              },
+              {
+                key: "protection",
+                header: tc("approval"),
+                render: (s) => (
+                  <StatusBadge value={String(s.approvalProtectionState)} />
+                ),
+              },
+            ]}
+          />
         </DataCard>
       )}
 
-      {tab === "audit" && (
+      {activeTab === "leaves" && (
+        <DataCard title={t("profileTabs.leaves")}>
+          <DataTable
+            data={leaves}
+            rowKey={(l) => String(l.id)}
+            columns={[
+              {
+                key: "from",
+                header: tc("dateFrom"),
+                render: (l) => (
+                  <span className="font-mono">
+                    {String(l.dateFrom).slice(0, 10)}
+                  </span>
+                ),
+              },
+              {
+                key: "to",
+                header: tc("dateTo"),
+                render: (l) => (
+                  <span className="font-mono">
+                    {String(l.dateTo).slice(0, 10)}
+                  </span>
+                ),
+              },
+              {
+                key: "status",
+                header: tc("status"),
+                render: (l) => <StatusBadge value={String(l.status)} />,
+              },
+              {
+                key: "reason",
+                header: tc("reason"),
+                render: (l) => (
+                  <span className="text-xs">{String(l.reason ?? "—")}</span>
+                ),
+              },
+            ]}
+          />
+        </DataCard>
+      )}
+
+      {activeTab === "exceptions" && (
+        <div className="space-y-6">
+          <DataCard title={t("profileTabs.exceptions")}>
+            <DataTable
+              data={exceptions}
+              rowKey={(ex) => String(ex.id)}
+              columns={[
+                {
+                  key: "date",
+                  header: tc("date"),
+                  render: (ex) => (
+                    <span className="font-mono">
+                      {ex.businessDate
+                        ? String(ex.businessDate).slice(0, 10)
+                        : "—"}
+                    </span>
+                  ),
+                },
+                {
+                  key: "type",
+                  header: tc("type"),
+                  render: (ex) => <StatusBadge value={String(ex.type)} />,
+                },
+                {
+                  key: "sev",
+                  header: tc("severity"),
+                  render: (ex) => <StatusBadge value={String(ex.severity)} />,
+                },
+                {
+                  key: "status",
+                  header: tc("status"),
+                  render: (ex) => <StatusBadge value={String(ex.status)} />,
+                },
+              ]}
+            />
+          </DataCard>
+
+          <DataCard title={t("profileTabs.adjustments")}>
+            <DataTable
+              data={adjustments}
+              rowKey={(ad) => String(ad.id)}
+              columns={[
+                {
+                  key: "date",
+                  header: tc("date"),
+                  render: (ad) => (
+                    <span className="font-mono">
+                      {String(ad.businessDate).slice(0, 10)}
+                    </span>
+                  ),
+                },
+                {
+                  key: "kind",
+                  header: tc("type"),
+                  render: (ad) => <StatusBadge value={String(ad.kind)} />,
+                },
+                {
+                  key: "status",
+                  header: tc("status"),
+                  render: (ad) => <StatusBadge value={String(ad.status)} />,
+                },
+                {
+                  key: "reason",
+                  header: tc("reason"),
+                  render: (ad) => (
+                    <span className="text-xs">{String(ad.reason)}</span>
+                  ),
+                },
+              ]}
+            />
+          </DataCard>
+        </div>
+      )}
+
+      {activeTab === "audit" && (
         <DataCard title={t("profileTabs.audit")}>
-          {audits.length === 0 ? (
-            <EmptyState title={tc("noResultsTitle")} />
-          ) : (
-            <ul className="space-y-2 text-xs">
-              {audits.map((au) => (
-                <li
-                  key={au.id}
-                  className="flex items-center justify-between rounded-lg border border-slate-200 px-3.5 py-2.5"
-                >
-                  <span className="font-medium text-slate-900">
-                    {au.action}
+          <DataTable
+            data={audits}
+            rowKey={(a) => String(a.id)}
+            columns={[
+              {
+                key: "time",
+                header: tc("createdAt"),
+                render: (a) => (
+                  <span className="font-mono text-xs">
+                    {formatDateTime(String(a.createdAt))}
                   </span>
-                  <span className="font-mono text-slate-500">
-                    {fmtDateTime(au.createdAt)}
+                ),
+              },
+              {
+                key: "action",
+                header: tc("actions"),
+                render: (a) => (
+                  <span className="font-mono text-xs font-semibold">
+                    {String(a.action)}
                   </span>
-                </li>
-              ))}
-            </ul>
-          )}
+                ),
+              },
+              {
+                key: "tech",
+                header: tc("viewDetails"),
+                render: (a) => <TechnicalDetails data={a.after ?? a.before} />,
+              },
+            ]}
+          />
         </DataCard>
       )}
+
+      {/* Effective-Dated Work Mode, Policy & Roster Group Modal */}
+      <Modal
+        open={Boolean(arrangementModal)}
+        onClose={() => setArrangementModal(null)}
+        title={t("changeWorkModeAndPolicy")}
+        size="lg"
+        loading={submitting}
+        onSubmit={submitArrangement}
+      >
+        {arrangementModal && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-950">
+              {t("effectiveDateProtectionHint")}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <FormField label={t("workModeLabel")} required>
+                <Select
+                  value={arrangementModal.workMode}
+                  onChange={(e) =>
+                    setArrangementModal({
+                      ...arrangementModal,
+                      workMode: e.target.value as
+                        | "SCHEDULED_ROSTER"
+                        | "FLEXIBLE"
+                        | "OPEN",
+                    })
+                  }
+                >
+                  <option value="SCHEDULED_ROSTER">
+                    {t("modeScheduledRoster")}
+                  </option>
+                  <option value="FLEXIBLE">{t("modeFlexible")}</option>
+                  <option value="OPEN">{t("modeOpen")}</option>
+                </Select>
+              </FormField>
+              <FormField label={tc("effectiveFrom")} required>
+                <Input
+                  type="date"
+                  required
+                  value={arrangementModal.effectiveFrom}
+                  onChange={(e) =>
+                    setArrangementModal({
+                      ...arrangementModal,
+                      effectiveFrom: e.target.value,
+                    })
+                  }
+                />
+              </FormField>
+              <FormField label={t("assignedPolicy")}>
+                <Select
+                  value={arrangementModal.policyId}
+                  onChange={(e) =>
+                    setArrangementModal({
+                      ...arrangementModal,
+                      policyId: e.target.value,
+                    })
+                  }
+                >
+                  <option value="">{tc("default")}</option>
+                  {(catalogs.policies ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} — {localizedName(p.nameAr, p.name)}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+              {arrangementModal.workMode === "SCHEDULED_ROSTER" && (
+                <FormField label={t("rosterGroup")}>
+                  <Select
+                    value={arrangementModal.rosterGroupId}
+                    onChange={(e) =>
+                      setArrangementModal({
+                        ...arrangementModal,
+                        rosterGroupId: e.target.value,
+                      })
+                    }
+                  >
+                    <option value="">{tc("none")}</option>
+                    {(catalogs.rosterGroups ?? []).map((rg) => (
+                      <option key={rg.id} value={rg.id}>
+                        {rg.code} — {localizedName(rg.nameAr, rg.nameEn)}
+                      </option>
+                    ))}
+                  </Select>
+                </FormField>
+              )}
+              <FormField label={t("assignedCalendar")}>
+                <Select
+                  value={arrangementModal.calendarId}
+                  onChange={(e) =>
+                    setArrangementModal({
+                      ...arrangementModal,
+                      calendarId: e.target.value,
+                    })
+                  }
+                >
+                  <option value="">{tc("default")}</option>
+                  {(catalogs.calendars ?? []).map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.code} — {c.name}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+              <FormField label={t("dailyHoursTarget")}>
+                <Input
+                  type="number"
+                  min={0}
+                  max={24}
+                  step={0.5}
+                  value={arrangementModal.requiredDailyHours}
+                  onChange={(e) =>
+                    setArrangementModal({
+                      ...arrangementModal,
+                      requiredDailyHours: e.target.value,
+                    })
+                  }
+                />
+              </FormField>
+              <FormField label={t("weeklyHoursTarget")}>
+                <Input
+                  type="number"
+                  min={0}
+                  max={168}
+                  step={0.5}
+                  value={arrangementModal.requiredWeeklyHours}
+                  onChange={(e) =>
+                    setArrangementModal({
+                      ...arrangementModal,
+                      requiredWeeklyHours: e.target.value,
+                    })
+                  }
+                />
+              </FormField>
+              <FormField label={t("monthlyHoursTarget")}>
+                <Input
+                  type="number"
+                  min={0}
+                  max={744}
+                  step={1}
+                  value={arrangementModal.requiredMonthlyHours}
+                  onChange={(e) =>
+                    setArrangementModal({
+                      ...arrangementModal,
+                      requiredMonthlyHours: e.target.value,
+                    })
+                  }
+                />
+              </FormField>
+            </div>
+            <FormField label={tc("reason")}>
+              <Input
+                value={arrangementModal.reason}
+                onChange={(e) =>
+                  setArrangementModal({
+                    ...arrangementModal,
+                    reason: e.target.value,
+                  })
+                }
+              />
+            </FormField>
+          </div>
+        )}
+      </Modal>
+
+      {/* Direct Shift Assignment Modal */}
+      <Modal
+        open={Boolean(assignShiftModal)}
+        onClose={() => setAssignShiftModal(null)}
+        title={t("assignShiftDirect")}
+        loading={submitting}
+        onSubmit={submitAssignShift}
+      >
+        {assignShiftModal && (
+          <div className="space-y-4">
+            <FormField label={tc("date")} required>
+              <Input
+                type="date"
+                required
+                value={assignShiftModal.businessDate}
+                onChange={(e) =>
+                  setAssignShiftModal({
+                    ...assignShiftModal,
+                    businessDate: e.target.value,
+                  })
+                }
+              />
+            </FormField>
+            <FormField label={tc("template")} required>
+              <Select
+                required
+                value={assignShiftModal.shiftTemplateId}
+                onChange={(e) =>
+                  setAssignShiftModal({
+                    ...assignShiftModal,
+                    shiftTemplateId: e.target.value,
+                  })
+                }
+              >
+                <option value="">{tc("select")}</option>
+                {(catalogs.shiftTemplates ?? []).map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.code} — {localizedName(st.nameAr, st.name)}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
+          </div>
+        )}
+      </Modal>
+
+      {/* Direct Map PIN Modal */}
+      <Modal
+        open={Boolean(pinModal)}
+        onClose={() => setPinModal(null)}
+        title={t("mapPin")}
+        loading={submitting}
+        onSubmit={submitMapPin}
+      >
+        {pinModal && (
+          <div className="space-y-4">
+            <FormField label={t("mappingScope")}>
+              <Select
+                value={pinModal.scopeType}
+                onChange={(e) =>
+                  setPinModal({
+                    ...pinModal,
+                    scopeType: e.target.value as "DEVICE" | "SOURCE_NAMESPACE",
+                  })
+                }
+              >
+                <option value="DEVICE">DEVICE</option>
+                <option value="SOURCE_NAMESPACE">SOURCE_NAMESPACE</option>
+              </Select>
+            </FormField>
+            {pinModal.scopeType === "DEVICE" ? (
+              <FormField label={t("targetDevice")} required>
+                <Select
+                  required
+                  value={pinModal.deviceId}
+                  onChange={(e) =>
+                    setPinModal({ ...pinModal, deviceId: e.target.value })
+                  }
+                >
+                  {(catalogs.devices ?? []).map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.code} — {d.name}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+            ) : (
+              <FormField label="Namespace" required>
+                <Input
+                  required
+                  value={pinModal.namespace}
+                  onChange={(e) =>
+                    setPinModal({ ...pinModal, namespace: e.target.value })
+                  }
+                />
+              </FormField>
+            )}
+            <FormField label={t("devicePin")} required>
+              <Input
+                required
+                value={pinModal.pin}
+                onChange={(e) =>
+                  setPinModal({ ...pinModal, pin: e.target.value })
+                }
+              />
+            </FormField>
+          </div>
+        )}
+      </Modal>
+
+      {/* Edit Attendance Settings Modal */}
+      <Modal
+        open={Boolean(notesModal)}
+        onClose={() => setNotesModal(null)}
+        title={t("editAttendanceSettings")}
+        loading={submitting}
+        onSubmit={submitNotes}
+      >
+        {notesModal && (
+          <div className="space-y-4">
+            <FormField label={t("assignedCalendar")}>
+              <Select
+                value={notesModal.calendarId}
+                onChange={(e) =>
+                  setNotesModal({ ...notesModal, calendarId: e.target.value })
+                }
+              >
+                <option value="">{tc("default")}</option>
+                {(catalogs.calendars ?? []).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.code} — {c.name}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
+            <FormField label={t("attendanceNotes")}>
+              <Textarea
+                rows={3}
+                value={notesModal.attendanceNotes}
+                onChange={(e) =>
+                  setNotesModal({
+                    ...notesModal,
+                    attendanceNotes: e.target.value,
+                  })
+                }
+              />
+            </FormField>
+          </div>
+        )}
+      </Modal>
     </div>
+  );
+}
+
+export default function EmployeeProfilePage() {
+  return (
+    <Suspense fallback={<Skeleton className="h-96 w-full" />}>
+      <EmployeeProfileWorkspace />
+    </Suspense>
   );
 }

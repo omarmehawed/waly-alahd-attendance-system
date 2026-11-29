@@ -30,6 +30,7 @@ import {
   dayOfWeekForYmd,
   enumerateDatesInclusive,
   localDateAndHhMmToUtc,
+  localDateToHalfOpenUtc,
   resolveBusinessDate,
   utcToLocalParts,
 } from "@/shared/time/timezone";
@@ -928,10 +929,15 @@ export function evaluateAttendanceWindow(
       if (leave) addProv("LEAVE", leave.leaveId);
 
       const calOverride = input.calendarDayOverrides[dateYmd];
+      const rosterOverride = input.rosterDayOverrides?.[dateYmd];
+      const isExplicitDayOff = rosterOverride === "DAY_OFF" && !slot.shift;
+      const isExplicitFlexDay = rosterOverride === "FLEXIBLE_DAY" && !slot.shift;
       const dow = dayOfWeekForYmd(dateYmd);
       const isWeekend =
-        calOverride === "WEEKEND" ||
-        (!calOverride && !cfg.workingDays.includes(dow) && !slot.shift);
+        !isExplicitDayOff &&
+        !isExplicitFlexDay &&
+        (calOverride === "WEEKEND" ||
+          (!calOverride && !cfg.workingDays.includes(dow) && !slot.shift));
       const isHoliday = Boolean(holiday) || calOverride === "HOLIDAY";
 
       if (slot.shift) {
@@ -944,6 +950,15 @@ export function evaluateAttendanceWindow(
         maxSessionSec = slot.shift.maxDurationSec;
         narrative.push(
           `Assigned shift '${slot.shift.shiftCode}' (${slot.shift.startAtUtc} -> ${slot.shift.endAtUtc}, required ${Math.round(requiredSeconds / 60)}m).`,
+        );
+      } else if (isExplicitDayOff) {
+        requiredSeconds = 0;
+        narrative.push(`Explicit roster day off assigned for ${dateYmd}.`);
+      } else if (isExplicitFlexDay) {
+        requiredSeconds =
+          input.rosterFlexibleRequiredSec?.[dateYmd] ?? cfg.dailyRequiredSeconds;
+        narrative.push(
+          `Explicit flexible workday assigned (${Math.round(requiredSeconds / 60)}m required, no fixed start/end).`,
         );
       } else if (
         !isWeekend &&
@@ -1027,14 +1042,15 @@ export function evaluateAttendanceWindow(
         }
       }
 
-      // Coverage window for this business day / shift
-      const dayStartUtc = localDateAndHhMmToUtc(
+      // Coverage window for this business day / shift (§19 half-open local interval)
+      const { startUtc: dayStartObj, endUtc: dayEndObj } = localDateToHalfOpenUtc(
         dateYmd,
-        cfg.businessDayBoundaryLocal,
         cfg.timezone,
-      ).getTime();
+        cfg.businessDayBoundaryLocal,
+      );
+      const dayStartUtc = dayStartObj.getTime();
       const covStartMs = scheduledStartMs ?? dayStartUtc;
-      const covEndMs = scheduledEndMs ?? dayStartUtc + 86_400_000;
+      const covEndMs = scheduledEndMs ?? dayEndObj.getTime();
       const completeness = evaluateWindowCompleteness(
         input.coverageWindows,
         covStartMs,
@@ -1627,7 +1643,11 @@ export function evaluateAttendanceWindow(
       } else if (workedSeconds > 0) {
         if (isHoliday) {
           attendanceStatus = "HOLIDAY";
-        } else if (isWeekend || (!slot.shift && requiredSeconds === 0 && cfg.attendanceType === "SHIFT_BASED")) {
+        } else if (
+          isExplicitDayOff ||
+          isWeekend ||
+          (!slot.shift && !isExplicitFlexDay && requiredSeconds === 0 && cfg.attendanceType === "SHIFT_BASED")
+        ) {
           attendanceStatus = "UNSCHEDULED_WORK";
         } else if (
           cfg.convertExcessiveLateToAbsence &&
