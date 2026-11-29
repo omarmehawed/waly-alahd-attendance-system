@@ -1,2 +1,5 @@
-import ReportCenterPage from "@/app/(dashboard)/reports/page";
-export default ReportCenterPage;
+import { redirect } from "next/navigation";
+
+export default function ReportBuilderRedirectPage() {
+  redirect("/reports?tab=builder");
+}

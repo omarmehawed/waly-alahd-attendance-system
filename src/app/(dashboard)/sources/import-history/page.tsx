@@ -1,2 +1,5 @@
-import ManualFileImportWizardPage from "@/app/(dashboard)/sources/manual-import/page";
-export default ManualFileImportWizardPage;
+import { redirect } from "next/navigation";
+
+export default function ImportHistoryRedirectPage() {
+  redirect("/sources?tab=syncHistory");
+}

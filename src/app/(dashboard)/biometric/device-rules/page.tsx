@@ -1,2 +1,5 @@
-import RuleBuilderPage from "@/app/(dashboard)/workforce/rule-builder/page";
-export default RuleBuilderPage;
+import { redirect } from "next/navigation";
+
+export default function DeviceRulesRedirectPage() {
+  redirect("/workforce/policies?tab=deviceRules");
+}

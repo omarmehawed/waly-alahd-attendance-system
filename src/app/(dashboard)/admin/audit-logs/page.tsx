@@ -1,176 +1,361 @@
 "use client";
 
-import { useState } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useTranslations } from "next-intl";
 import {
   PageHeader,
   DataCard,
   StatCard,
+  Button,
   StatusBadge,
-  ActionButton,
+  Tabs,
+  Skeleton,
 } from "@/components/ui/enterprise";
+import { Drawer, TechnicalDetails } from "@/components/ui/overlays";
+import { DataTable } from "@/components/ui/data-table";
+import { useToast } from "@/components/ui/toast";
+import { useEnumTranslator } from "@/i18n/enums";
 
-export default function AuditLogsPage() {
-  const [actionFilter, setActionFilter] = useState("");
-  const [entityFilter, setEntityFilter] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+function AuditHistoryWorkspace() {
+  const t = useTranslations("audit");
+  const tc = useTranslations("common");
+  const { formatDateTime } = useEnumTranslator();
+  const { toast } = useToast();
+  const router = useRouter();
+  const searchParams = useSearchParams();
 
-  const { data, refetch } = useQuery({
-    queryKey: ["admin-audit", actionFilter, entityFilter],
-    queryFn: async () => {
-      const qs = new URLSearchParams({ view: "audit", limit: "150" });
-      if (actionFilter) qs.set("action", actionFilter);
-      if (entityFilter) qs.set("entityType", entityFilter);
-      const res = await fetch(`/api/v1/admin/operations?${qs.toString()}`);
-      const json = await res.json();
-      return json.data;
-    },
-  });
+  const activeTab = searchParams.get("tab") ?? "auditLogs";
+  const setTab = (next: string) => {
+    const p = new URLSearchParams(searchParams.toString());
+    p.set("tab", next);
+    router.replace(`/admin/audit-logs?${p.toString()}`, { scroll: false });
+  };
 
-  const verifyMut = useMutation({
-    mutationFn: async () => {
+  const [loading, setLoading] = useState(true);
+  const [verifying, setVerifying] = useState(false);
+  const [chain, setChain] = useState<Record<string, unknown> | null>(null);
+  const [logs, setLogs] = useState<Array<Record<string, unknown>>>([]);
+  const [settingChanges, setSettingChanges] = useState<
+    Array<Record<string, unknown>>
+  >([]);
+  const [deviceVersions, setDeviceVersions] = useState<
+    Array<Record<string, unknown>>
+  >([]);
+  const [policyVersions, setPolicyVersions] = useState<
+    Array<Record<string, unknown>>
+  >([]);
+  const [inspected, setInspected] = useState<Record<string, unknown> | null>(
+    null,
+  );
+
+  const loadAll = useCallback(async () => {
+    try {
+      const res = await fetch("/api/v1/admin/operations?view=audit&limit=150").then(
+        (r) => r.json(),
+      );
+      if (res.ok) {
+        setChain(res.data.chainVerification ?? null);
+        setLogs(res.data.auditLogs ?? []);
+        setSettingChanges(res.data.settingChanges ?? []);
+        setDeviceVersions(res.data.deviceVersions ?? []);
+        setPolicyVersions(res.data.policyVersions ?? []);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  async function verifyChain() {
+    setVerifying(true);
+    try {
       const res = await fetch("/api/v1/admin/operations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "verify_audit_chain", limit: 1000 }),
-      });
-      const json = await res.json();
-      return json.data;
-    },
-  });
-
-  const chain = verifyMut.data ?? data?.chainVerification;
-  const logs = data?.auditLogs ?? [];
-  const selected = logs.find((l: { id: string }) => l.id === selectedId);
+      }).then((r) => r.json());
+      if (res.ok) {
+        setChain(res.data);
+        toast("success", t("chainIntact"));
+      }
+    } finally {
+      setVerifying(false);
+    }
+  }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <PageHeader
-        title="Immutable Cryptographic Audit Logs"
-        subtitle="Append-only PostgreSQL trigger-protected audit trail with SHA-256 hash chain verification (§16 / §28)"
+        title={t("title")}
+        subtitle={t("subtitle")}
         actions={
-          <ActionButton
-            variant="primary"
-            disabled={verifyMut.isPending}
-            onClick={() => verifyMut.mutate()}
-          >
-            {verifyMut.isPending ? "Verifying Chain..." : "Verify SHA-256 Chain"}
-          </ActionButton>
+          <Button loading={verifying} onClick={() => void verifyChain()}>
+            {t("verifyChain")}
+          </Button>
         }
       />
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <StatCard
-          label="Chain Integrity"
-          value={chain?.valid ? "VERIFIED INTACT" : "CHECK REQUIRED"}
-          hint={`${chain?.verifiedCount ?? 0} sequential entries verified`}
-          tone={chain?.valid ? "emerald" : "rose"}
-        />
-        <StatCard
-          label="Broken Links"
-          value={chain?.brokenEntries?.length ?? 0}
-          hint="Tamper-evidence detector"
-          tone={(chain?.brokenEntries?.length ?? 0) === 0 ? "emerald" : "rose"}
-        />
-        <StatCard
-          label="Head Hash Prefix"
-          value={chain?.headHash ? `${chain.headHash.slice(0, 16)}…` : "GENESIS"}
-          hint="Latest SHA-256 chain digest"
-        />
-      </div>
+      <Tabs
+        value={activeTab}
+        onChange={setTab}
+        items={[
+          {
+            key: "auditLogs",
+            label: t("tabs.auditLogs"),
+            badge: logs.length,
+          },
+          {
+            key: "configHistory",
+            label: t("tabs.configHistory"),
+            badge: settingChanges.length,
+          },
+        ]}
+      />
 
-      <DataCard title="Filter Audit Trail">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <input
-            placeholder="Filter by action (e.g. source.switch)"
-            value={actionFilter}
-            onChange={(e) => setActionFilter(e.target.value)}
-            className="px-3 py-1.5 border border-slate-300 rounded-lg w-64"
-          />
-          <input
-            placeholder="Entity type (e.g. AttendancePeriod)"
-            value={entityFilter}
-            onChange={(e) => setEntityFilter(e.target.value)}
-            className="px-3 py-1.5 border border-slate-300 rounded-lg w-64"
-          />
-          <ActionButton variant="secondary" onClick={() => refetch()}>
-            Apply Filter
-          </ActionButton>
+      {loading ? (
+        <Skeleton className="h-72 w-full" />
+      ) : activeTab === "auditLogs" ? (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <StatCard
+              label={tc("status")}
+              value={chain?.valid ? t("chainIntact") : t("chainBroken")}
+              tone={chain?.valid ? "emerald" : "rose"}
+            />
+            <StatCard
+              label={tc("totalRecords", {
+                count: Number(chain?.verifiedCount ?? 0),
+              })}
+              value={Number(chain?.verifiedCount ?? 0)}
+              tone="sky"
+            />
+            <StatCard
+              label={t("hashDigest")}
+              value={
+                chain?.headHash
+                  ? `${String(chain.headHash).slice(0, 14)}…`
+                  : "GENESIS"
+              }
+            />
+          </div>
+
+          <DataCard title={t("tabs.auditLogs")}>
+            <DataTable
+              data={logs}
+              rowKey={(l) => String(l.id)}
+              searchFn={(l, q) =>
+                String(l.action).toLowerCase().includes(q) ||
+                String(l.entityType).toLowerCase().includes(q)
+              }
+              columns={[
+                {
+                  key: "time",
+                  header: tc("createdAt"),
+                  render: (l) => (
+                    <span className="font-mono text-xs">
+                      {formatDateTime(String(l.createdAt))}
+                    </span>
+                  ),
+                },
+                {
+                  key: "actor",
+                  header: t("actor"),
+                  render: (l) => <StatusBadge value={String(l.actorType)} />,
+                },
+                {
+                  key: "action",
+                  header: t("action"),
+                  render: (l) => (
+                    <span className="font-mono font-semibold text-emerald-800">
+                      {String(l.action)}
+                    </span>
+                  ),
+                },
+                {
+                  key: "entity",
+                  header: t("entity"),
+                  render: (l) => String(l.entityType),
+                },
+                {
+                  key: "hash",
+                  header: t("hashDigest"),
+                  render: (l) => (
+                    <span className="font-mono text-xs text-slate-500">
+                      {String(l.hash).slice(0, 14)}…
+                    </span>
+                  ),
+                },
+                {
+                  key: "actions",
+                  header: tc("actions"),
+                  align: "end",
+                  render: (l) => (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setInspected(l)}
+                    >
+                      {t("inspectEntry")}
+                    </Button>
+                  ),
+                },
+              ]}
+            />
+          </DataCard>
         </div>
-      </DataCard>
+      ) : (
+        <div className="space-y-6">
+          <DataCard title={t("tabs.configHistory")}>
+            <DataTable
+              data={settingChanges}
+              rowKey={(c) => String(c.id)}
+              columns={[
+                {
+                  key: "time",
+                  header: tc("createdAt"),
+                  render: (c) => (
+                    <span className="font-mono text-xs">
+                      {formatDateTime(String(c.createdAt))}
+                    </span>
+                  ),
+                },
+                {
+                  key: "key",
+                  header: tc("code"),
+                  render: (c) => (
+                    <span className="font-mono font-semibold">
+                      {String(c.key)}
+                    </span>
+                  ),
+                },
+                {
+                  key: "old",
+                  header: tc("previous"),
+                  render: (c) => (
+                    <span className="font-mono text-xs text-slate-500">
+                      {String(c.oldValue ?? "—")}
+                    </span>
+                  ),
+                },
+                {
+                  key: "new",
+                  header: tc("next"),
+                  render: (c) => (
+                    <span className="font-mono text-xs font-bold">
+                      {String(c.newValue ?? "—")}
+                    </span>
+                  ),
+                },
+                {
+                  key: "reason",
+                  header: tc("reason"),
+                  render: (c) => String(c.reason ?? "—"),
+                },
+              ]}
+            />
+          </DataCard>
 
-      <DataCard title="Audit Entries">
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 text-slate-500">
-                <th className="py-2 text-start">Timestamp</th>
-                <th className="py-2 text-start">Actor</th>
-                <th className="py-2 text-start">Action</th>
-                <th className="py-2 text-start">Entity</th>
-                <th className="py-2 text-start">SHA-256 Hash</th>
-                <th className="py-2 text-end">Inspect</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {logs.map(
-                (l: {
-                  id: string;
-                  createdAt: string;
-                  actorType: string;
-                  actorId: string | null;
-                  action: string;
-                  entityType: string;
-                  entityId: string | null;
-                  hash: string;
-                }) => (
-                  <tr key={l.id}>
-                    <td className="py-1.5 tabular-nums">
-                      {new Date(l.createdAt).toLocaleString()}
-                    </td>
-                    <td className="py-1.5">
-                      <StatusBadge value={l.actorType} />{" "}
-                      <span className="font-mono text-[11px] text-slate-500">
-                        {l.actorId?.slice(0, 8) ?? "system"}
-                      </span>
-                    </td>
-                    <td className="py-1.5 font-mono font-semibold text-emerald-800">
-                      {l.action}
-                    </td>
-                    <td className="py-1.5">
-                      {l.entityType}{" "}
-                      {l.entityId && (
-                        <span className="font-mono text-slate-500">
-                          ({l.entityId.slice(0, 8)})
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <DataCard title="Devices">
+              <DataTable
+                data={deviceVersions}
+                rowKey={(v) => String(v.id)}
+                columns={[
+                  {
+                    key: "dev",
+                    header: tc("code"),
+                    render: (v) => {
+                      const d = v.device as { code?: string } | undefined;
+                      return (
+                        <span className="font-mono font-bold">
+                          {d?.code ?? "—"} v{String(v.version)}
                         </span>
-                      )}
-                    </td>
-                    <td className="py-1.5 font-mono text-[11px] text-slate-500">
-                      {l.hash.slice(0, 14)}…
-                    </td>
-                    <td className="py-1.5 text-end">
-                      <ActionButton
-                        variant="secondary"
-                        onClick={() =>
-                          setSelectedId(selectedId === l.id ? null : l.id)
-                        }
-                      >
-                        {selectedId === l.id ? "Close" : "Payload"}
-                      </ActionButton>
-                    </td>
-                  </tr>
-                ),
-              )}
-            </tbody>
-          </table>
-        </div>
+                      );
+                    },
+                  },
+                  {
+                    key: "mode",
+                    header: tc("status"),
+                    render: (v) => <StatusBadge value={String(v.mode)} />,
+                  },
+                ]}
+              />
+            </DataCard>
 
-        {selected && (
-          <div className="mt-4 p-3 rounded-lg bg-slate-900 text-slate-100 text-xs font-mono overflow-x-auto">
-            <pre>{JSON.stringify(selected, null, 2)}</pre>
+            <DataCard title="Policies">
+              <DataTable
+                data={policyVersions}
+                rowKey={(v) => String(v.id)}
+                columns={[
+                  {
+                    key: "pol",
+                    header: tc("code"),
+                    render: (v) => {
+                      const p = v.policy as { code?: string } | undefined;
+                      return (
+                        <span className="font-mono font-bold">
+                          {p?.code ?? "—"} v{String(v.version)}
+                        </span>
+                      );
+                    },
+                  },
+                  {
+                    key: "status",
+                    header: tc("status"),
+                    render: (v) => <StatusBadge value={String(v.status)} />,
+                  },
+                ]}
+              />
+            </DataCard>
+          </div>
+        </div>
+      )}
+
+      {/* Audit Entry Drawer */}
+      <Drawer
+        open={Boolean(inspected)}
+        onClose={() => setInspected(null)}
+        title={t("inspectEntry")}
+        subtitle={inspected ? String(inspected.action) : ""}
+      >
+        {inspected && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <div>
+                <div className="text-slate-500">{t("action")}</div>
+                <div className="mt-1 font-mono font-bold">
+                  {String(inspected.action)}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">{t("entity")}</div>
+                <div className="mt-1 font-semibold">
+                  {String(inspected.entityType)}
+                </div>
+              </div>
+              <div className="col-span-2">
+                <div className="text-slate-500">{t("hashDigest")}</div>
+                <div className="mt-1 font-mono break-all">
+                  {String(inspected.hash)}
+                </div>
+              </div>
+            </div>
+            <TechnicalDetails data={inspected} />
           </div>
         )}
-      </DataCard>
+      </Drawer>
     </div>
+  );
+}
+
+export default function AuditLogsPage() {
+  return (
+    <Suspense fallback={<Skeleton className="h-72 w-full" />}>
+      <AuditHistoryWorkspace />
+    </Suspense>
   );
 }

@@ -13,15 +13,45 @@ export const GET = apiHandler(
   },
   async ({ actor, query }) => {
     const prisma = getPrisma();
-    const [summary, notifications] = await Promise.all([
+    const todayYmd = new Date().toISOString().slice(0, 10);
+    const todayDateObj = new Date(`${todayYmd}T00:00:00.000Z`);
+    const [summary, notifications, rawToday] = await Promise.all([
       getDashboardSummary(query.refresh === "true"),
       prisma.notification.findMany({
         where: { userId: actor.userId },
         orderBy: { lastOccurredAt: "desc" },
         take: 25,
       }),
+      prisma.attendanceResult.findMany({
+        where: { businessDate: todayDateObj },
+        orderBy: { computedAt: "desc" },
+        take: 50,
+      }),
     ]);
-    return { summary, notifications };
+    const empIds = [...new Set(rawToday.map((r) => r.employeeId))];
+    const emps =
+      empIds.length > 0
+        ? await prisma.employee.findMany({
+            where: { id: { in: empIds } },
+            select: {
+              id: true,
+              employeeCode: true,
+              fullName: true,
+              fullNameAr: true,
+            },
+          })
+        : [];
+    const empMap = new Map(emps.map((e) => [e.id, e]));
+    const currentAttendance = rawToday.map((r) => ({
+      ...r,
+      employee: empMap.get(r.employeeId) ?? {
+        id: r.employeeId,
+        employeeCode: "—",
+        fullName: "—",
+        fullNameAr: null,
+      },
+    }));
+    return { summary, notifications, currentAttendance };
   },
 );
 

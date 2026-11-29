@@ -15,12 +15,35 @@ export const GET = apiHandler(
   },
   async () => {
     const prisma = getPrisma();
-    const [calendars, holidays, leaveTypes, leaves] = await Promise.all([
+    const [calendars, holidays, leaveTypes, rawLeaves] = await Promise.all([
       prisma.workCalendar.findMany({ orderBy: { code: "asc" } }),
       prisma.holiday.findMany({ orderBy: { dateFrom: "desc" }, take: 100 }),
       prisma.leaveType.findMany({ orderBy: { code: "asc" } }),
-      prisma.employeeLeave.findMany({ orderBy: { dateFrom: "desc" }, take: 100 }),
+      prisma.employeeLeave.findMany({
+        orderBy: { dateFrom: "desc" },
+        take: 100,
+      }),
     ]);
+    const empIds = [...new Set(rawLeaves.map((l) => l.employeeId))];
+    const emps =
+      empIds.length > 0
+        ? await prisma.employee.findMany({
+            where: { id: { in: empIds } },
+            select: {
+              id: true,
+              employeeCode: true,
+              fullName: true,
+              fullNameAr: true,
+            },
+          })
+        : [];
+    const empMap = new Map(emps.map((e) => [e.id, e]));
+    const ltMap = new Map(leaveTypes.map((lt) => [lt.id, lt]));
+    const leaves = rawLeaves.map((l) => ({
+      ...l,
+      employee: empMap.get(l.employeeId) ?? null,
+      leaveType: ltMap.get(l.leaveTypeId) ?? null,
+    }));
     return { calendars, holidays, leaveTypes, leaves };
   },
 );

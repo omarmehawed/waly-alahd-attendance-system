@@ -1,169 +1,275 @@
 // =============================================================================
-// §06 & §20 Complete Permission-Aware Enterprise Navigation Catalog
+// §04 Domain-Oriented Enterprise Sidebar Catalog (19 Main Destinations)
 // =============================================================================
 
+export type NavIconKey =
+  | "dashboard"
+  | "employees"
+  | "organization"
+  | "devices"
+  | "sources"
+  | "transactions"
+  | "attendance"
+  | "shifts"
+  | "policies"
+  | "leaves"
+  | "exceptions"
+  | "processing"
+  | "periods"
+  | "reports"
+  | "integrations"
+  | "settings"
+  | "resources"
+  | "audit"
+  | "backups";
+
 export interface NavItemDef {
+  id: string;
   href: string;
-  labelEn: string;
-  labelAr: string;
+  labelKey: string;
+  icon: NavIconKey;
   permission: string;
+  matchPrefixes: string[];
 }
 
 export interface NavGroupDef {
   id: string;
-  labelEn: string;
-  labelAr: string;
+  labelKey: string;
   items: NavItemDef[];
 }
 
 export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
   {
     id: "overview",
-    labelEn: "Overview",
-    labelAr: "نظرة عامة",
+    labelKey: "overview",
     items: [
-      { href: "/dashboard", labelEn: "Dashboard", labelAr: "لوحة القيادة", permission: "dashboard:view" },
-      { href: "/live-attendance", labelEn: "Live Attendance", labelAr: "الحضور المباشر", permission: "dashboard:view" },
-      { href: "/operations", labelEn: "Operations Overview", labelAr: "ملخص العمليات", permission: "dashboard:view" },
-      { href: "/alerts", labelEn: "System Alerts", labelAr: "تنبيهات النظام", permission: "alerts:view" },
+      {
+        id: "dashboard",
+        href: "/dashboard",
+        labelKey: "dashboard",
+        icon: "dashboard",
+        permission: "dashboard:view",
+        matchPrefixes: ["/dashboard", "/live-attendance", "/operations", "/alerts"],
+      },
     ],
   },
   {
-    id: "organization",
-    labelEn: "Organization",
-    labelAr: "المؤسسة والهيكل",
+    id: "peopleOrg",
+    labelKey: "peopleOrg",
     items: [
-      { href: "/organization/info", labelEn: "Organization Information", labelAr: "بيانات المؤسسة", permission: "organizations:view" },
-      { href: "/organization/branches", labelEn: "Branches", labelAr: "الفروع", permission: "branches:view" },
-      { href: "/organization/departments", labelEn: "Departments", labelAr: "الأقسام", permission: "departments:view" },
-      { href: "/organization/teams", labelEn: "Teams & Groups", labelAr: "الفرق والمجموعات", permission: "departments:view" },
-      { href: "/organization/job-titles", labelEn: "Job Titles", labelAr: "المسميات الوظيفية", permission: "departments:view" },
-      { href: "/organization/structure", labelEn: "Organizational Structure", labelAr: "الهيكل التنظيمي", permission: "departments:view" },
+      {
+        id: "employees",
+        href: "/employees",
+        labelKey: "employees",
+        icon: "employees",
+        permission: "employees:view",
+        matchPrefixes: ["/employees", "/biometric/employee-mapping"],
+      },
+      {
+        id: "organizationBranches",
+        href: "/organization/info",
+        labelKey: "organizationBranches",
+        icon: "organization",
+        permission: "organizations:view",
+        matchPrefixes: ["/organization"],
+      },
     ],
   },
   {
-    id: "employees",
-    labelEn: "Employees",
-    labelAr: "الموظفون",
+    id: "biometricsSources",
+    labelKey: "biometricsSources",
     items: [
-      { href: "/employees", labelEn: "All Employees", labelAr: "جميع الموظفين", permission: "employees:view" },
-      { href: "/employees?filter=active", labelEn: "Active Employees", labelAr: "الموظفون النشطون", permission: "employees:view" },
-      { href: "/employees?filter=inactive", labelEn: "Inactive Employees", labelAr: "غير النشطين", permission: "employees:view" },
-      { href: "/employees/groups", labelEn: "Employee Groups", labelAr: "مجموعات الموظفين", permission: "departments:view" },
-      { href: "/employees/import-export", labelEn: "Employee Import & Export", labelAr: "استيراد وتصدير الموظفين", permission: "employees:import_export" },
-      { href: "/employees/hr-sync", labelEn: "Hospital HR Synchronization", labelAr: "مزامنة شؤون الموظفين", permission: "integrations:view" },
-      { href: "/biometric/employee-mapping", labelEn: "Employee Biometric Mapping", labelAr: "ربط بصمات الموظفين", permission: "mappings:view" },
+      {
+        id: "biometricDevices",
+        href: "/biometric/devices",
+        labelKey: "biometricDevices",
+        icon: "devices",
+        permission: "devices:view",
+        matchPrefixes: [
+          "/biometric/devices",
+          "/biometric/dashboard",
+          "/biometric/device-groups",
+          "/biometric/device-users",
+          "/biometric/commands",
+          "/biometric/capabilities",
+          "/biometric/diagnostics",
+        ],
+      },
+      {
+        id: "dataSources",
+        href: "/sources",
+        labelKey: "dataSources",
+        icon: "sources",
+        permission: "sources:view",
+        matchPrefixes: ["/sources"],
+      },
+      {
+        id: "biometricTransactions",
+        href: "/biometric/raw-transactions",
+        labelKey: "biometricTransactions",
+        icon: "transactions",
+        permission: "raw_events:view",
+        matchPrefixes: [
+          "/biometric/raw-transactions",
+          "/biometric/live-transactions",
+        ],
+      },
     ],
   },
   {
-    id: "biometric",
-    labelEn: "Biometric Management",
-    labelAr: "إدارة أجهزة البصمة",
+    id: "timeWorkforce",
+    labelKey: "timeWorkforce",
     items: [
-      { href: "/biometric/dashboard", labelEn: "Device Dashboard", labelAr: "لوحة الأجهزة", permission: "devices:view" },
-      { href: "/biometric/devices", labelEn: "All Devices", labelAr: "جميع الأجهزة", permission: "devices:view" },
-      { href: "/biometric/device-groups", labelEn: "Device Groups", labelAr: "مجموعات الأجهزة", permission: "devices:view" },
-      { href: "/biometric/device-rules", labelEn: "Device Rules", labelAr: "قواعد الأجهزة", permission: "device_rules:view" },
-      { href: "/biometric/device-users", labelEn: "Device Users", labelAr: "مستخدمو الأجهزة", permission: "devices:view" },
-      { href: "/biometric/live-transactions", labelEn: "Live Transactions", labelAr: "الحركات الحية", permission: "raw_events:view" },
-      { href: "/biometric/raw-transactions", labelEn: "Raw Transactions", labelAr: "سجل الحركات الخام", permission: "raw_events:view" },
-      { href: "/biometric/commands", labelEn: "Device Commands", labelAr: "أوامر الأجهزة", permission: "devices:view" },
-      { href: "/biometric/capabilities", labelEn: "Device Capabilities", labelAr: "قدرات الأجهزة", permission: "devices:view" },
-      { href: "/biometric/diagnostics", labelEn: "Device Diagnostics & Health", labelAr: "التشخيص وسجل الحالة", permission: "devices:view" },
+      {
+        id: "attendance",
+        href: "/attendance/daily",
+        labelKey: "attendance",
+        icon: "attendance",
+        permission: "attendance:view",
+        matchPrefixes: [
+          "/attendance/daily",
+          "/attendance/weekly",
+          "/attendance/monthly",
+          "/attendance/statements",
+          "/attendance/sessions",
+          "/attendance/anomalies",
+        ],
+      },
+      {
+        id: "shiftsScheduling",
+        href: "/workforce/shifts",
+        labelKey: "shiftsScheduling",
+        icon: "shifts",
+        permission: "shifts:view",
+        matchPrefixes: [
+          "/workforce/shifts",
+          "/workforce/roster",
+          "/workforce/calendars",
+        ],
+      },
+      {
+        id: "policiesRules",
+        href: "/workforce/policies",
+        labelKey: "policiesRules",
+        icon: "policies",
+        permission: "policies:view",
+        matchPrefixes: [
+          "/workforce/policies",
+          "/workforce/rule-builder",
+          "/workforce/breaks-overtime",
+          "/biometric/device-rules",
+        ],
+      },
+      {
+        id: "leavesHolidays",
+        href: "/workforce/leaves",
+        labelKey: "leavesHolidays",
+        icon: "leaves",
+        permission: "leaves:view",
+        matchPrefixes: ["/workforce/leaves"],
+      },
     ],
   },
   {
-    id: "sources",
-    labelEn: "Data Sources & Coverage",
-    labelAr: "مصادر البيانات والتغطية",
+    id: "workflowsPayroll",
+    labelKey: "workflowsPayroll",
     items: [
-      { href: "/sources", labelEn: "Source Manager", labelAr: "مدير مصادر البيانات", permission: "sources:view" },
-      { href: "/sources/coverage", labelEn: "Data Coverage Management", labelAr: "إدارة تغطية البيانات", permission: "coverage:view" },
-      { href: "/sources/zkbio", labelEn: "ZKBio Time Configuration", labelAr: "إعدادات ZKBio Time", permission: "sources:view" },
-      { href: "/sources/adms", labelEn: "ADMS Configuration", labelAr: "إعدادات بروتوكول ADMS", permission: "sources:view" },
-      { href: "/sources/manual-import", labelEn: "Manual File Import", labelAr: "الاستيراد اليدوي للملفات", permission: "imports:preview" },
-      { href: "/sources/import-history", labelEn: "Import & Sync History", labelAr: "سجل الاستيراد والمزامنة", permission: "sources:view" },
-      { href: "/sources/reconciliation", labelEn: "Data Reconciliation", labelAr: "مطابقة البيانات والمكررات", permission: "sources:view" },
-      { href: "/sources/failed-events", labelEn: "Failed & Unmapped Events", labelAr: "الأحداث الفاشلة وغير المربوطة", permission: "sources:view" },
+      {
+        id: "exceptionsCorrections",
+        href: "/processing/exceptions",
+        labelKey: "exceptionsCorrections",
+        icon: "exceptions",
+        permission: "exceptions:view",
+        matchPrefixes: [
+          "/processing/exceptions",
+          "/processing/approvals",
+          "/attendance/corrections",
+        ],
+      },
+      {
+        id: "processingCenter",
+        href: "/processing/recalculation",
+        labelKey: "processingCenter",
+        icon: "processing",
+        permission: "recalculation:preview",
+        matchPrefixes: [
+          "/processing/recalculation",
+          "/processing/simulator",
+          "/processing/explanations",
+        ],
+      },
+      {
+        id: "periodsPayroll",
+        href: "/processing/periods",
+        labelKey: "periodsPayroll",
+        icon: "periods",
+        permission: "periods:view",
+        matchPrefixes: ["/processing/periods", "/processing/payroll-readiness"],
+      },
     ],
   },
   {
-    id: "workforce",
-    labelEn: "Workforce Management",
-    labelAr: "السياسات والورديات",
+    id: "analyticsIntegrations",
+    labelKey: "analyticsIntegrations",
     items: [
-      { href: "/workforce/policies", labelEn: "Attendance Policies", labelAr: "سياسات الحضور", permission: "policies:view" },
-      { href: "/workforce/rule-builder", labelEn: "10-Stage Rule Builder", labelAr: "محرك القواعد الذكي", permission: "device_rules:view" },
-      { href: "/workforce/shifts", labelEn: "Shift Templates", labelAr: "قوالب الورديات", permission: "shifts:view" },
-      { href: "/workforce/roster", labelEn: "Roster Board & Scheduling", labelAr: "جدول المناوبات والورديات", permission: "shifts:view" },
-      { href: "/workforce/breaks-overtime", labelEn: "Break & Overtime Policies", labelAr: "سياسات الراحة والإضافي", permission: "policies:view" },
-      { href: "/workforce/calendars", labelEn: "Working Calendars & Holidays", labelAr: "التقاويم والعطلات الرسمية", permission: "calendars:view" },
-      { href: "/workforce/leaves", labelEn: "Employee Leaves & Overrides", labelAr: "الإجازات والاستثناءات المؤقتة", permission: "leaves:view" },
+      {
+        id: "reports",
+        href: "/reports",
+        labelKey: "reports",
+        icon: "reports",
+        permission: "reports:view",
+        matchPrefixes: ["/reports"],
+      },
+      {
+        id: "integrations",
+        href: "/integrations/hospital-hr",
+        labelKey: "integrations",
+        icon: "integrations",
+        permission: "integrations:view",
+        matchPrefixes: ["/integrations", "/employees/hr-sync"],
+      },
     ],
   },
   {
-    id: "attendance",
-    labelEn: "Attendance Management",
-    labelAr: "الحضور والانصراف",
+    id: "systemGovernance",
+    labelKey: "systemGovernance",
     items: [
-      { href: "/attendance/daily", labelEn: "Daily Attendance", labelAr: "الحضور اليومي", permission: "attendance:view" },
-      { href: "/attendance/weekly", labelEn: "Weekly Attendance", labelAr: "الحضور الأسبوعي", permission: "attendance:view" },
-      { href: "/attendance/monthly", labelEn: "Monthly Attendance Matrix", labelAr: "مصفوفة الحضور الشهري", permission: "attendance:view" },
-      { href: "/attendance/statements", labelEn: "Employee Statements", labelAr: "كشوف حضور الموظفين", permission: "attendance:view" },
-      { href: "/attendance/sessions", labelEn: "Work Sessions", labelAr: "جلسات العمل", permission: "attendance:view" },
-      { href: "/attendance/anomalies", labelEn: "Late / Early / Absence / OT", labelAr: "التأخير والغياب والإضافي", permission: "attendance:view" },
-      { href: "/attendance/corrections", labelEn: "Manual Attendance & Corrections", labelAr: "التسويات والبصمات اليدوية", permission: "corrections:request" },
-    ],
-  },
-  {
-    id: "processing",
-    labelEn: "Processing Center",
-    labelAr: "مركز المعالجة والاعتمادات",
-    items: [
-      { href: "/processing/exceptions", labelEn: "Exceptions Center", labelAr: "مركز الاستثناءات والمخالفات", permission: "exceptions:view" },
-      { href: "/processing/approvals", labelEn: "Pending Approvals", labelAr: "الاعتمادات المعلقة", permission: "corrections:approve" },
-      { href: "/processing/recalculation", labelEn: "Recalculation Center", labelAr: "مركز إعادة الاحتساب", permission: "recalculation:preview" },
-      { href: "/processing/periods", labelEn: "Period Management & Locks", labelAr: "إدارة وإقفال الفترات", permission: "periods:view" },
-      { href: "/processing/payroll-readiness", labelEn: "Payroll Readiness", labelAr: "جاهزية الرواتب", permission: "payroll:view" },
-      { href: "/processing/explanations", labelEn: "Calculation Explanations", labelAr: "تفسير نتائج الاحتساب", permission: "attendance:view" },
-      { href: "/processing/simulator", labelEn: "Rule Simulator Sandbox", labelAr: "محاكي القواعد والسياسات", permission: "policies:view" },
-    ],
-  },
-  {
-    id: "reports",
-    labelEn: "Reports & Analytics",
-    labelAr: "التقارير والتحليلات",
-    items: [
-      { href: "/reports", labelEn: "Report Center (All Families)", labelAr: "مركز التقارير الشامل", permission: "reports:view" },
-      { href: "/reports/builder", labelEn: "Custom Report Builder", labelAr: "منشئ التقارير المخصصة", permission: "reports:custom" },
-      { href: "/reports/history", labelEn: "Report Execution History", labelAr: "سجل التقارير والتصدير", permission: "reports:view" },
-    ],
-  },
-  {
-    id: "integrations",
-    labelEn: "Integrations",
-    labelAr: "التكامل والربط الخارجي",
-    items: [
-      { href: "/integrations/hospital-hr", labelEn: "Hospital HR API", labelAr: "ربط الموارد البشرية للمستشفى", permission: "integrations:view" },
-      { href: "/integrations/hospital-payroll", labelEn: "Hospital Payroll API", labelAr: "تصدير ملخصات الرواتب", permission: "payroll:view" },
-      { href: "/integrations/credentials", labelEn: "API Credentials & Webhooks", labelAr: "مفاتيح API والويب هوك", permission: "integrations:view" },
-      { href: "/integrations/logs", labelEn: "Integration Logs & Outbox", labelAr: "سجلات التكامل", permission: "integrations:view" },
-    ],
-  },
-  {
-    id: "administration",
-    labelEn: "Administration",
-    labelAr: "الإدارة والموارد",
-    items: [
-      { href: "/setup", labelEn: "Setup Wizard (17 Steps)", labelAr: "معالج الإعداد الأولي", permission: "setup:manage" },
-      { href: "/admin/resources", labelEn: "System Resources & Cost Control", labelAr: "مراقبة الموارد والتحكم بالتكلفة", permission: "resources:view" },
-      { href: "/admin/performance-profiles", labelEn: "Performance Profiles", labelAr: "ملفات الأداء", permission: "settings:view" },
-      { href: "/admin/users", labelEn: "Users, Roles & Permissions", labelAr: "المستخدمون والأدوار والصلاحيات", permission: "users:view" },
-      { href: "/admin/settings", labelEn: "System & Notification Settings", labelAr: "إعدادات النظام والإشعارات", permission: "settings:view" },
-      { href: "/admin/config-history", labelEn: "Historical Configuration Changes", labelAr: "سجل تغييرات الإعدادات", permission: "audit:view" },
-      { href: "/admin/audit-logs", labelEn: "Immutable Audit Logs", labelAr: "سجل التدقيق غير القابل للتعديل", permission: "audit:view" },
-      { href: "/admin/jobs", labelEn: "Background Jobs & Queues", labelAr: "المهام الخلفية والطوابير", permission: "jobs:manage" },
-      { href: "/admin/backups", labelEn: "Backups & Data Retention", labelAr: "النسخ الاحتياطي والاحتفاظ بالبيانات", permission: "backups:manage" },
+      {
+        id: "systemSettings",
+        href: "/admin/settings",
+        labelKey: "systemSettings",
+        icon: "settings",
+        permission: "settings:view",
+        matchPrefixes: ["/admin/settings", "/admin/users", "/setup"],
+      },
+      {
+        id: "systemResources",
+        href: "/admin/resources",
+        labelKey: "systemResources",
+        icon: "resources",
+        permission: "resources:view",
+        matchPrefixes: [
+          "/admin/resources",
+          "/admin/performance-profiles",
+          "/admin/jobs",
+        ],
+      },
+      {
+        id: "auditHistory",
+        href: "/admin/audit-logs",
+        labelKey: "auditHistory",
+        icon: "audit",
+        permission: "audit:view",
+        matchPrefixes: ["/admin/audit-logs", "/admin/config-history"],
+      },
+      {
+        id: "backupRestore",
+        href: "/admin/backups",
+        labelKey: "backupRestore",
+        icon: "backups",
+        permission: "backups:manage",
+        matchPrefixes: ["/admin/backups"],
+      },
     ],
   },
 ];

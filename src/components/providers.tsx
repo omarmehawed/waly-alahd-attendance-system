@@ -2,10 +2,11 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
+import { ToastProvider } from "@/components/ui/toast";
 
 export function AppProviders({ children }: { children: ReactNode }) {
-  // §11 Frontend Request Optimization:
-  //  - No global polling
+  // §19 Resource Optimization:
+  //  - Zero uncontrolled background polling
   //  - refetchOnWindowFocus: false
   //  - Shared query cache with 60s staleTime & request deduplication
   const [queryClient] = useState(
@@ -24,6 +25,8 @@ export function AppProviders({ children }: { children: ReactNode }) {
   );
 
   return (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    <QueryClientProvider client={queryClient}>
+      <ToastProvider>{children}</ToastProvider>
+    </QueryClientProvider>
   );
 }

@@ -16,6 +16,7 @@ export const GET = apiHandler(
     querySchema: z.object({
       organizationId: z.string().uuid().optional(),
       view: z.enum(["flat", "tree"]).optional(),
+      includeCatalog: z.coerce.boolean().optional(),
     }),
   },
   async ({ actor, query }) => {
@@ -30,8 +31,39 @@ export const GET = apiHandler(
         ...scope,
         ...(query.organizationId ? { organizationId: query.organizationId } : {}),
       },
+      include: { branch: { select: { id: true, code: true, nameEn: true, nameAr: true } } },
       orderBy: { code: "asc" },
     });
+
+    if (query.includeCatalog) {
+      const orgWhere = query.organizationId
+        ? { organizationId: query.organizationId }
+        : {};
+      const [teams, employeeGroups, jobTitles] = await Promise.all([
+        prisma.team.findMany({
+          where: orgWhere,
+          include: { department: { select: { id: true, code: true, nameEn: true, nameAr: true } } },
+          orderBy: { code: "asc" },
+        }),
+        prisma.employeeGroup.findMany({
+          where: orgWhere,
+          include: { _count: { select: { members: true } } },
+          orderBy: { code: "asc" },
+        }),
+        prisma.jobTitle.findMany({
+          where: orgWhere,
+          orderBy: { code: "asc" },
+        }),
+      ]);
+      return {
+        rows,
+        tree: buildDepartmentTree(rows),
+        teams,
+        employeeGroups,
+        jobTitles,
+      };
+    }
+
     if (query.view === "tree") {
       return { rows, tree: buildDepartmentTree(rows) };
     }

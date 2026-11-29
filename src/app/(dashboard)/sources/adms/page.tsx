@@ -1,2 +1,5 @@
-import ZkbioAndAdmsConfigPage from "@/app/(dashboard)/sources/zkbio/page";
-export default ZkbioAndAdmsConfigPage;
+import { redirect } from "next/navigation";
+
+export default function AdmsRedirectPage() {
+  redirect("/sources?tab=adms");
+}

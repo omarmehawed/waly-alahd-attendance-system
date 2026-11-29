@@ -108,8 +108,50 @@ export async function listEmployeesPaginated(
   ]);
 
   const hasMore = items.length > limit;
-  const rows = hasMore ? items.slice(0, limit) : items;
-  const nextCursor = hasMore ? rows[rows.length - 1]?.id ?? null : null;
+  const rawRows = hasMore ? items.slice(0, limit) : items;
+  const nextCursor = hasMore ? rawRows[rawRows.length - 1]?.id ?? null : null;
+
+  const branchIds = [
+    ...new Set(rawRows.map((r) => r.branchId).filter((x): x is string => Boolean(x))),
+  ];
+  const deptIds = [
+    ...new Set(rawRows.map((r) => r.departmentId).filter((x): x is string => Boolean(x))),
+  ];
+  const jobIds = [
+    ...new Set(rawRows.map((r) => r.jobTitleId).filter((x): x is string => Boolean(x))),
+  ];
+
+  const [branches, departments, jobTitles] = await Promise.all([
+    branchIds.length > 0
+      ? prisma.branch.findMany({
+          where: { id: { in: branchIds } },
+          select: { id: true, code: true, nameEn: true, nameAr: true },
+        })
+      : [],
+    deptIds.length > 0
+      ? prisma.department.findMany({
+          where: { id: { in: deptIds } },
+          select: { id: true, code: true, nameEn: true, nameAr: true },
+        })
+      : [],
+    jobIds.length > 0
+      ? prisma.jobTitle.findMany({
+          where: { id: { in: jobIds } },
+          select: { id: true, code: true, nameEn: true, nameAr: true },
+        })
+      : [],
+  ]);
+
+  const branchMap = new Map(branches.map((b) => [b.id, b]));
+  const deptMap = new Map(departments.map((d) => [d.id, d]));
+  const jobMap = new Map(jobTitles.map((j) => [j.id, j]));
+
+  const rows = rawRows.map((r) => ({
+    ...r,
+    branch: r.branchId ? branchMap.get(r.branchId) ?? null : null,
+    department: r.departmentId ? deptMap.get(r.departmentId) ?? null : null,
+    jobTitle: r.jobTitleId ? jobMap.get(r.jobTitleId) ?? null : null,
+  }));
 
   return { rows, total, nextCursor };
 }

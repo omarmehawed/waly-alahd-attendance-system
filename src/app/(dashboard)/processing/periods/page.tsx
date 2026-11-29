@@ -1,170 +1,576 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useTranslations } from "next-intl";
 import {
   PageHeader,
   DataCard,
-  ActionButton,
+  StatCard,
+  Button,
   StatusBadge,
+  Tabs,
+  FormField,
+  Input,
+  Select,
+  Skeleton,
 } from "@/components/ui/enterprise";
+import {
+  Modal,
+  ConfirmDialog,
+  RowActionsMenu,
+  TechnicalDetails,
+} from "@/components/ui/overlays";
+import { DataTable } from "@/components/ui/data-table";
+import { DataCoveragePanel } from "@/components/domain/data-coverage-panel";
+import { useToast } from "@/components/ui/toast";
+import { useEnumTranslator } from "@/i18n/enums";
 
-export default function PeriodsAndPayrollReadinessPage() {
+function PeriodsAndPayrollWorkspace() {
+  const t = useTranslations("periods");
+  const tc = useTranslations("common");
+  const { translateStatus, formatDateTime } = useEnumTranslator();
+  const { toast } = useToast();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const activeTab = searchParams.get("tab") ?? "periods";
+  const setTab = (next: string) => {
+    const p = new URLSearchParams(searchParams.toString());
+    p.set("tab", next);
+    router.replace(`/processing/periods?${p.toString()}`, { scroll: false });
+  };
+
+  const today = new Date().toISOString().slice(0, 10);
+  const ym = today.slice(0, 7);
+
   const [orgId, setOrgId] = useState("");
+  const [loading, setLoading] = useState(true);
   const [periods, setPeriods] = useState<Array<Record<string, unknown>>>([]);
-  const [readiness, setReadiness] = useState<Record<string, unknown> | null>(null);
-  const [code, setCode] = useState("2026-11");
-  const [name, setName] = useState("November 2026 Attendance Period");
-  const [dateFrom, setDateFrom] = useState("2026-11-01");
-  const [dateTo, setDateTo] = useState("2026-11-30");
-  const [reason, setReason] = useState("Monthly HR review & lock");
-  const [err, setErr] = useState<string | null>(null);
+  const [readiness, setReadiness] = useState<Record<string, unknown> | null>(
+    null,
+  );
+  const [payrollBatches, setPayrollBatches] = useState<
+    Array<Record<string, unknown>>
+  >([]);
+  const [selectedPeriodId, setSelectedPeriodId] = useState("");
 
-  async function loadAll(periodId?: string) {
-    const qs = periodId ? `?periodId=${periodId}` : "";
-    const [o, r] = await Promise.all([
-      fetch("/api/v1/organizations").then((x) => x.json()),
-      fetch(`/api/v1/recalculation${qs}`).then((x) => x.json()),
-    ]);
-    if (o.ok) setOrgId(o.data.id);
-    if (r.ok) {
-      setPeriods(r.data.periods ?? []);
-      setReadiness(r.data.readiness);
+  const [createModal, setCreateModal] = useState<{
+    code: string;
+    name: string;
+    dateFrom: string;
+    dateTo: string;
+  } | null>(null);
+
+  const [transitionTarget, setTransitionTarget] = useState<{
+    periodId: string;
+    action: "APPROVE" | "LOCK" | "REOPEN";
+  } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadAll = useCallback(async (periodId?: string) => {
+    try {
+      const qs = periodId ? `?periodId=${periodId}` : "";
+      const [o, r, ig] = await Promise.all([
+        fetch("/api/v1/organizations").then((x) => x.json()),
+        fetch(`/api/v1/recalculation${qs}`).then((x) => x.json()),
+        fetch("/api/v1/integrations").then((x) => x.json()),
+      ]);
+      if (o.ok) setOrgId(o.data.id);
+      if (r.ok) {
+        const list: Array<Record<string, unknown>> = r.data.periods ?? [];
+        setPeriods(list);
+        if (r.data.readiness) setReadiness(r.data.readiness);
+        if (!periodId && list[0]) setSelectedPeriodId(String(list[0].id));
+      }
+      if (ig.ok) setPayrollBatches(ig.data.payrollBatches ?? []);
+    } finally {
+      setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
     void loadAll();
-  }, []);
+  }, [loadAll]);
 
-  async function createPeriod(e: FormEvent) {
+  async function submitCreatePeriod(e: FormEvent) {
     e.preventDefault();
-    setErr(null);
-    const res = await fetch("/api/v1/recalculation", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        op: "CREATE_PERIOD",
-        organizationId: orgId,
-        code,
-        name,
-        dateFrom,
-        dateTo,
-      }),
-    }).then((r) => r.json());
-    if (!res.ok) setErr(res.error?.message ?? "Failed to create period");
-    else await loadAll(res.data.id);
+    if (!createModal || !orgId) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/v1/recalculation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "CREATE_PERIOD",
+          organizationId: orgId,
+          ...createModal,
+        }),
+      }).then((r) => r.json());
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
+      }
+      toast("success", tc("operationSucceeded"));
+      setCreateModal(null);
+      await loadAll(String(res.data.id));
+    } finally {
+      setSubmitting(false);
+    }
   }
 
-  async function transition(
-    periodId: string,
-    action: "START_REVIEW" | "APPROVE" | "LOCK" | "REOPEN",
-  ) {
-    setErr(null);
-    const res = await fetch("/api/v1/recalculation", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        op: "PERIOD_TRANSITION",
-        periodId,
-        action,
-        reason,
-      }),
-    }).then((r) => r.json());
-    if (!res.ok) {
-      setErr(res.error?.message ?? "Transition blocked by validation");
-      if (res.error?.details?.readiness) {
-        setReadiness(res.error.details.readiness);
+  async function exportPayroll() {
+    if (!selectedPeriodId) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/v1/integrations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "EXPORT_PAYROLL_PERIOD",
+          periodId: selectedPeriodId,
+        }),
+      }).then((r) => r.json());
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
       }
-      return;
+      toast("success", tc("operationSucceeded"));
+      await loadAll(selectedPeriodId);
+    } finally {
+      setSubmitting(false);
     }
-    await loadAll(periodId);
   }
+
+  const lockedPeriods = periods.filter((p) => p.lockState === "LOCKED");
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <PageHeader
-        title="إدارة وإقفال فترات الحضور وجاهزية الرواتب / Attendance Periods & Payroll Readiness"
-        subtitle="Blocks period approval/locking until data coverage is VERIFIED_COMPLETE and exceptions, incomplete punches & pending approvals are resolved (§08, §22)"
+        title={t("title")}
+        subtitle={t("subtitle")}
+        actions={
+          <Button
+            onClick={() =>
+              setCreateModal({
+                code: ym,
+                name: ym,
+                dateFrom: `${ym}-01`,
+                dateTo: today,
+              })
+            }
+          >
+            {t("createPeriod")}
+          </Button>
+        }
       />
 
-      {err && (
-        <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
-          {err}
+      <Tabs
+        value={activeTab}
+        onChange={setTab}
+        items={[
+          { key: "periods", label: t("tabs.periods"), badge: periods.length },
+          {
+            key: "lockedPeriods",
+            label: t("tabs.lockedPeriods"),
+            badge: lockedPeriods.length,
+          },
+          { key: "coverage", label: t("tabs.coverage") },
+          { key: "payrollReadiness", label: t("tabs.payrollReadiness") },
+          {
+            key: "payrollExports",
+            label: t("tabs.payrollExports"),
+            badge: payrollBatches.length,
+          },
+        ]}
+      />
+
+      {loading ? (
+        <Skeleton className="h-72 w-full" />
+      ) : activeTab === "coverage" ? (
+        <DataCoveragePanel />
+      ) : activeTab === "payrollReadiness" ? (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
+            <Select
+              value={selectedPeriodId}
+              onChange={(e) => {
+                setSelectedPeriodId(e.target.value);
+                void loadAll(e.target.value);
+              }}
+              className="w-64"
+            >
+              {periods.map((p) => (
+                <option key={String(p.id)} value={String(p.id)}>
+                  {String(p.code)} — {String(p.name)}
+                </option>
+              ))}
+            </Select>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void loadAll(selectedPeriodId)}
+            >
+              {t("checkReadiness")}
+            </Button>
+          </div>
+
+          {readiness && (
+            <DataCard
+              title={`${t("tabs.payrollReadiness")} — ${String(readiness.code ?? "")}`}
+              actions={
+                <StatusBadge
+                  value={readiness.ready ? "READY" : "BLOCKED"}
+                />
+              }
+            >
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <StatCard
+                    label={tc("status")}
+                    value={translateStatus(
+                      readiness.ready ? "READY" : "BLOCKED",
+                    )}
+                    tone={readiness.ready ? "emerald" : "rose"}
+                  />
+                  <StatCard
+                    label={translateStatus("OPEN")}
+                    value={Number(readiness.openExceptions ?? 0)}
+                    tone={
+                      Number(readiness.openExceptions ?? 0) > 0
+                        ? "rose"
+                        : "emerald"
+                    }
+                  />
+                  <StatCard
+                    label={translateStatus("INCOMPLETE")}
+                    value={Number(readiness.incompleteResults ?? 0)}
+                    tone={
+                      Number(readiness.incompleteResults ?? 0) > 0
+                        ? "amber"
+                        : "emerald"
+                    }
+                  />
+                  <StatCard
+                    label={translateStatus("PENDING_APPROVAL")}
+                    value={Number(readiness.pendingApprovals ?? 0)}
+                    tone={
+                      Number(readiness.pendingApprovals ?? 0) > 0
+                        ? "amber"
+                        : "emerald"
+                    }
+                  />
+                </div>
+                <TechnicalDetails data={readiness} />
+              </div>
+            </DataCard>
+          )}
         </div>
-      )}
+      ) : activeTab === "payrollExports" ? (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
+            <Select
+              value={selectedPeriodId}
+              onChange={(e) => setSelectedPeriodId(e.target.value)}
+              className="w-64"
+            >
+              {periods.map((p) => (
+                <option key={String(p.id)} value={String(p.id)}>
+                  {String(p.code)} ({translateStatus(String(p.status))})
+                </option>
+              ))}
+            </Select>
+            <Button
+              loading={submitting}
+              disabled={!selectedPeriodId}
+              onClick={() => void exportPayroll()}
+            >
+              {t("exportPayrollBatch")}
+            </Button>
+          </div>
 
-      <DataCard title="إنشاء فترة حضور جديدة / Create Attendance Period">
-        <form onSubmit={createPeriod} className="grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
-          <input required placeholder="Code (2026-11)" value={code} onChange={(e) => setCode(e.target.value)} className="px-2.5 py-1.5 border border-slate-300 rounded-md" />
-          <input required placeholder="Period Name" value={name} onChange={(e) => setName(e.target.value)} className="px-2.5 py-1.5 border border-slate-300 rounded-md" />
-          <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="px-2.5 py-1.5 border border-slate-300 rounded-md" />
-          <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="px-2.5 py-1.5 border border-slate-300 rounded-md" />
-          <ActionButton type="submit">+ Create Period</ActionButton>
-        </form>
-      </DataCard>
-
-      {readiness && (
+          <DataCard title={t("tabs.payrollExports")}>
+            <DataTable
+              data={payrollBatches}
+              rowKey={(b) => String(b.id)}
+              columns={[
+                {
+                  key: "created",
+                  header: tc("createdAt"),
+                  render: (b) => (
+                    <span className="font-mono text-xs">
+                      {formatDateTime(String(b.createdAt))}
+                    </span>
+                  ),
+                },
+                {
+                  key: "key",
+                  header: tc("code"),
+                  render: (b) => (
+                    <span className="font-mono text-xs">
+                      {String(b.idempotencyKey)}
+                    </span>
+                  ),
+                },
+                {
+                  key: "items",
+                  header: tc("name"),
+                  align: "end",
+                  render: (b) => (
+                    <span className="font-mono font-semibold">
+                      {String(b.itemCount)}
+                    </span>
+                  ),
+                },
+                {
+                  key: "status",
+                  header: tc("status"),
+                  render: (b) => <StatusBadge value={String(b.status)} />,
+                },
+              ]}
+            />
+          </DataCard>
+        </div>
+      ) : (
         <DataCard
-          title={`فحص جاهزية الرواتب والإقفال / Payroll Readiness Checklist (${String(readiness.code)})`}
-          actions={<StatusBadge value={readiness.ready ? "APPROVED" : "REVIEW_REQUIRED"} prefix={readiness.ready ? "READY" : "BLOCKED"} />}
+          title={
+            activeTab === "lockedPeriods"
+              ? t("tabs.lockedPeriods")
+              : t("tabs.periods")
+          }
         >
-          <pre className="p-3 bg-slate-900 text-emerald-300 rounded-lg text-xs overflow-x-auto">
-            {JSON.stringify(readiness, null, 2)}
-          </pre>
+          <DataTable
+            data={activeTab === "lockedPeriods" ? lockedPeriods : periods}
+            rowKey={(p) => String(p.id)}
+            columns={[
+              {
+                key: "code",
+                header: tc("code"),
+                render: (p) => (
+                  <span className="font-mono font-bold">{String(p.code)}</span>
+                ),
+              },
+              {
+                key: "name",
+                header: tc("name"),
+                render: (p) => String(p.name),
+              },
+              {
+                key: "range",
+                header: `${tc("dateFrom")} → ${tc("dateTo")}`,
+                render: (p) => (
+                  <span className="font-mono text-xs">
+                    {String(p.dateFrom).slice(0, 10)} →{" "}
+                    {String(p.dateTo).slice(0, 10)}
+                  </span>
+                ),
+              },
+              {
+                key: "status",
+                header: tc("status"),
+                render: (p) => (
+                  <div className="flex gap-1.5">
+                    <StatusBadge value={String(p.status)} />
+                    <StatusBadge value={String(p.lockState)} />
+                  </div>
+                ),
+              },
+              {
+                key: "ver",
+                header: tc("version"),
+                align: "end",
+                render: (p) => (
+                  <span className="font-mono text-xs">
+                    v{String(p.version)}
+                  </span>
+                ),
+              },
+              {
+                key: "actions",
+                header: tc("actions"),
+                align: "end",
+                render: (p) => (
+                  <RowActionsMenu
+                    items={[
+                      {
+                        key: "readiness",
+                        label: t("checkReadiness"),
+                        onClick: () => {
+                          setSelectedPeriodId(String(p.id));
+                          void loadAll(String(p.id));
+                          setTab("payrollReadiness");
+                        },
+                      },
+                      {
+                        key: "approve",
+                        label: t("approvePeriod"),
+                        onClick: () =>
+                          setTransitionTarget({
+                            periodId: String(p.id),
+                            action: "APPROVE",
+                          }),
+                      },
+                      p.lockState !== "LOCKED"
+                        ? {
+                            key: "lock",
+                            label: t("lockPeriod"),
+                            onClick: () =>
+                              setTransitionTarget({
+                                periodId: String(p.id),
+                                action: "LOCK",
+                              }),
+                          }
+                        : {
+                            key: "reopen",
+                            label: t("reopenPeriod"),
+                            danger: true,
+                            onClick: () =>
+                              setTransitionTarget({
+                                periodId: String(p.id),
+                                action: "REOPEN",
+                              }),
+                          },
+                    ]}
+                  />
+                ),
+              },
+            ]}
+          />
         </DataCard>
       )}
 
-      <DataCard title={`الفترات المسجلة / Attendance Periods (${periods.length})`}>
-        <div className="mb-2">
-          <input
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            placeholder="Mandatory audit reason for period lock/reopen..."
-            className="w-full max-w-md px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
-          />
-        </div>
-        <table className="w-full text-xs">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="py-2 px-3 text-start">Code & Name</th>
-              <th className="py-2 px-3 text-start">Range</th>
-              <th className="py-2 px-3 text-start">Status / Lock</th>
-              <th className="py-2 px-3 text-start">Version</th>
-              <th className="py-2 px-3 text-start">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {periods.map((p) => (
-              <tr key={String(p.id)}>
-                <td className="py-2 px-3 font-semibold">{String(p.code)} — {String(p.name)}</td>
-                <td className="py-2 px-3 font-mono">{String(p.dateFrom).slice(0, 10)} → {String(p.dateTo).slice(0, 10)}</td>
-                <td className="py-2 px-3 space-x-1">
-                  <StatusBadge value={String(p.status)} />
-                  <StatusBadge value={String(p.lockState)} />
-                </td>
-                <td className="py-2 px-3 font-mono">v{String(p.version)}</td>
-                <td className="py-2 px-3 space-x-1">
-                  <ActionButton variant="secondary" onClick={() => void loadAll(String(p.id))}>
-                    Check Readiness
-                  </ActionButton>
-                  <ActionButton variant="secondary" onClick={() => void transition(String(p.id), "APPROVE")}>
-                    Approve
-                  </ActionButton>
-                  {p.lockState !== "LOCKED" ? (
-                    <ActionButton onClick={() => void transition(String(p.id), "LOCK")}>
-                      Lock Period
-                    </ActionButton>
-                  ) : (
-                    <ActionButton variant="danger" onClick={() => void transition(String(p.id), "REOPEN")}>
-                      Reopen Period
-                    </ActionButton>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </DataCard>
+      {/* Create Attendance Period Modal */}
+      <Modal
+        open={Boolean(createModal)}
+        onClose={() => setCreateModal(null)}
+        title={t("createPeriod")}
+        size="sm"
+        loading={submitting}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              disabled={submitting}
+              onClick={() => setCreateModal(null)}
+            >
+              {tc("cancel")}
+            </Button>
+            <Button type="submit" form="period-form" loading={submitting}>
+              {tc("save")}
+            </Button>
+          </>
+        }
+      >
+        {createModal && (
+          <form
+            id="period-form"
+            onSubmit={submitCreatePeriod}
+            className="space-y-4"
+          >
+            <FormField label={tc("code")} required>
+              <Input
+                required
+                value={createModal.code}
+                onChange={(e) =>
+                  setCreateModal({ ...createModal, code: e.target.value })
+                }
+              />
+            </FormField>
+            <FormField label={tc("name")} required>
+              <Input
+                required
+                value={createModal.name}
+                onChange={(e) =>
+                  setCreateModal({ ...createModal, name: e.target.value })
+                }
+              />
+            </FormField>
+            <div className="grid grid-cols-2 gap-3">
+              <FormField label={tc("dateFrom")} required>
+                <Input
+                  type="date"
+                  required
+                  value={createModal.dateFrom}
+                  onChange={(e) =>
+                    setCreateModal({ ...createModal, dateFrom: e.target.value })
+                  }
+                />
+              </FormField>
+              <FormField label={tc("dateTo")} required>
+                <Input
+                  type="date"
+                  required
+                  value={createModal.dateTo}
+                  onChange={(e) =>
+                    setCreateModal({ ...createModal, dateTo: e.target.value })
+                  }
+                />
+              </FormField>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Period Lock / Reopen / Approve ConfirmDialog */}
+      <ConfirmDialog
+        open={Boolean(transitionTarget)}
+        onClose={() => setTransitionTarget(null)}
+        title={
+          transitionTarget?.action === "LOCK"
+            ? t("confirmLockTitle")
+            : transitionTarget?.action === "REOPEN"
+              ? t("confirmReopenTitle")
+              : t("approvePeriod")
+        }
+        description={
+          transitionTarget?.action === "LOCK"
+            ? t("confirmLockDesc")
+            : transitionTarget?.action === "REOPEN"
+              ? t("confirmReopenDesc")
+              : ""
+        }
+        confirmLabel={tc("confirm")}
+        tone={transitionTarget?.action === "REOPEN" ? "danger" : "warning"}
+        requireReason
+        loading={submitting}
+        onConfirm={async (reason) => {
+          if (!transitionTarget) return;
+          setSubmitting(true);
+          try {
+            const res = await fetch("/api/v1/recalculation", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                op: "PERIOD_TRANSITION",
+                periodId: transitionTarget.periodId,
+                action: transitionTarget.action,
+                reason: reason || transitionTarget.action,
+              }),
+            }).then((r) => r.json());
+            if (!res.ok) {
+              toast("error", res.error?.message ?? tc("operationFailed"));
+              if (res.error?.details?.readiness) {
+                setReadiness(res.error.details.readiness);
+                setTab("payrollReadiness");
+              }
+              return;
+            }
+            toast("success", tc("operationSucceeded"));
+            setTransitionTarget(null);
+            await loadAll(transitionTarget.periodId);
+          } finally {
+            setSubmitting(false);
+          }
+        }}
+      />
     </div>
+  );
+}
+
+export default function PeriodsAndPayrollReadinessPage() {
+  return (
+    <Suspense fallback={<Skeleton className="h-72 w-full" />}>
+      <PeriodsAndPayrollWorkspace />
+    </Suspense>
   );
 }

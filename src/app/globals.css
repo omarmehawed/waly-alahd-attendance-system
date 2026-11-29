@@ -1,18 +1,85 @@
 @import "tailwindcss";
 
+/* =============================================================================
+   §07 & §08 Centralized Enterprise Design Tokens — Waly Al Ahd Hospital
+   ============================================================================= */
 :root {
+  --bg-canvas: #f8fafc;
   --bg-surface: #ffffff;
-  --bg-muted: #f8fafc;
-  --brand-deep: #064e3b;
-  --brand-emerald: #059669;
-  --brand-emerald-soft: #ecfdf5;
+  --bg-subtle: #f1f5f9;
+  --brand-950: #022c22;
+  --brand-900: #064e3b;
+  --brand-800: #065f46;
+  --brand-700: #047857;
+  --brand-600: #059669;
+  --brand-100: #d1fae5;
+  --brand-50: #ecfdf5;
   --text-primary: #0f172a;
-  --text-secondary: #475569;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
   --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 0.875rem;
+  --control-h-sm: 2rem;
+  --control-h-md: 2.375rem;
+  --control-h-lg: 2.75rem;
+  --font-enterprise: "IBM Plex Sans Arabic", "Cairo", "Noto Sans Arabic",
+    "Segoe UI", Tahoma, system-ui, -apple-system, sans-serif;
 }
 
+html,
 body {
-  background-color: var(--bg-muted);
+  height: 100%;
+  background-color: var(--bg-canvas);
   color: var(--text-primary);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  font-family: var(--font-enterprise);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Prevent wide Arabic letter-spacing distortions */
+[dir="rtl"] {
+  letter-spacing: 0 !important;
+}
+
+/* Subtle enterprise scrollbars for independent scroll containers */
+.enterprise-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+.enterprise-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.enterprise-scroll::-webkit-scrollbar-thumb {
+  background-color: #cbd5e1;
+  border-radius: 9999px;
+}
+
+.sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(16, 185, 129, 0.35) transparent;
+}
+.sidebar-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(16, 185, 129, 0.35);
+  border-radius: 9999px;
+}
+
+@media print {
+  aside,
+  header[data-testid="topbar"],
+  .no-print {
+    display: none !important;
+  }
+  main {
+    overflow: visible !important;
+    height: auto !important;
+  }
 }

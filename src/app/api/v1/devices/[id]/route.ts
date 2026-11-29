@@ -12,47 +12,71 @@ export const GET = apiHandler(
   async ({ params }) => {
     const prisma = getPrisma();
     const id = params.id!;
-    const [device, activeSource, users, commands, healthLogs, rawEvents, mappings, audits] =
-      await Promise.all([
-        prisma.device.findUnique({
-          where: { id },
-          include: {
-            branch: true,
-            capabilities: true,
-            configVersions: { orderBy: { version: "desc" } },
-            groupMembers: { include: { group: true } },
+    const [
+      device,
+      activeSource,
+      users,
+      commands,
+      healthLogs,
+      rawEvents,
+      mappings,
+      audits,
+      assignedRules,
+      syncRuns,
+    ] = await Promise.all([
+      prisma.device.findUnique({
+        where: { id },
+        include: {
+          branch: true,
+          capabilities: true,
+          configVersions: { orderBy: { version: "desc" } },
+          groupMembers: { include: { group: true } },
+        },
+      }),
+      prisma.activeSourceConfiguration.findUnique({ where: { id: 1 } }),
+      prisma.deviceUser.findMany({ where: { deviceId: id }, take: 200 }),
+      prisma.deviceCommand.findMany({
+        where: { deviceId: id },
+        include: { events: { orderBy: { createdAt: "asc" } } },
+        orderBy: { createdAt: "desc" },
+        take: 50,
+      }),
+      prisma.deviceHealthLog.findMany({
+        where: { deviceId: id },
+        orderBy: { createdAt: "desc" },
+        take: 50,
+      }),
+      prisma.rawPunchEvent.findMany({
+        where: { deviceId: id },
+        orderBy: { occurredAt: "desc" },
+        take: 100,
+      }),
+      prisma.employeeDeviceMapping.findMany({
+        where: { deviceId: id },
+        include: {
+          employee: {
+            select: { employeeCode: true, fullName: true, fullNameAr: true },
           },
-        }),
-        prisma.activeSourceConfiguration.findUnique({ where: { id: 1 } }),
-        prisma.deviceUser.findMany({ where: { deviceId: id }, take: 200 }),
-        prisma.deviceCommand.findMany({
-          where: { deviceId: id },
-          include: { events: { orderBy: { createdAt: "asc" } } },
-          orderBy: { createdAt: "desc" },
-          take: 50,
-        }),
-        prisma.deviceHealthLog.findMany({
-          where: { deviceId: id },
-          orderBy: { createdAt: "desc" },
-          take: 50,
-        }),
-        prisma.rawPunchEvent.findMany({
-          where: { deviceId: id },
-          orderBy: { occurredAt: "desc" },
-          take: 50,
-        }),
-        prisma.employeeDeviceMapping.findMany({
-          where: { deviceId: id },
-          include: { employee: { select: { employeeCode: true, fullName: true } } },
-          orderBy: { validFrom: "desc" },
-          take: 100,
-        }),
-        prisma.auditLog.findMany({
-          where: { entityId: id },
-          orderBy: { createdAt: "desc" },
-          take: 30,
-        }),
-      ]);
+        },
+        orderBy: { validFrom: "desc" },
+        take: 100,
+      }),
+      prisma.auditLog.findMany({
+        where: { entityId: id },
+        orderBy: { createdAt: "desc" },
+        take: 30,
+      }),
+      prisma.ruleAssignment.findMany({
+        where: { scopeType: "DEVICE", scopeId: id },
+        include: { rule: true },
+        orderBy: { effectiveFrom: "desc" },
+      }),
+      prisma.syncRun.findMany({
+        where: { deviceId: id },
+        orderBy: { startedAt: "desc" },
+        take: 30,
+      }),
+    ]);
 
     if (!device) throw new AppError("NOT_FOUND", "Device not found", 404);
     const mode = activeSource?.mode ?? "DISABLED";
@@ -71,6 +95,8 @@ export const GET = apiHandler(
       rawEvents,
       mappings,
       audits,
+      assignedRules,
+      syncRuns,
     };
   },
 );

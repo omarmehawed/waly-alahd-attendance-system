@@ -1,2 +1,5 @@
-import MainDashboardPage from "@/app/(dashboard)/dashboard/page";
-export default MainDashboardPage;
+import { redirect } from "next/navigation";
+
+export default function LiveAttendanceRedirectPage() {
+  redirect("/dashboard?tab=currentAttendance");
+}

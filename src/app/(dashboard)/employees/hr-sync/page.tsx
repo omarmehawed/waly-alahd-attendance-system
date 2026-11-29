@@ -1,2 +1,5 @@
-import HospitalHrIntegrationPage from "@/app/(dashboard)/integrations/hospital-hr/page";
-export default HospitalHrIntegrationPage;
+import { redirect } from "next/navigation";
+
+export default function EmployeeHrSyncRedirectPage() {
+  redirect("/integrations/hospital-hr?tab=hospitalHr");
+}

@@ -1,14 +1,24 @@
 "use client";
 
-import Link from "next/link";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useTranslations } from "next-intl";
 import {
   PageHeader,
   DataCard,
   StatCard,
+  Button,
   StatusBadge,
-  ActionButton,
+  Tabs,
+  FormField,
+  Input,
+  Switch,
+  Skeleton,
 } from "@/components/ui/enterprise";
+import { Modal, ConfirmDialog } from "@/components/ui/overlays";
+import { DataTable } from "@/components/ui/data-table";
+import { useToast } from "@/components/ui/toast";
+import { useEnumTranslator } from "@/i18n/enums";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -16,362 +26,616 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1048576).toFixed(2)} MB`;
 }
 
-export default function SystemResourcesPage() {
-  const qc = useQueryClient();
+function SystemResourcesWorkspace() {
+  const t = useTranslations("resources");
+  const ts = useTranslations("settings");
+  const tc = useTranslations("common");
+  const { translateStatus } = useEnumTranslator();
+  const { toast } = useToast();
+  const router = useRouter();
+  const searchParams = useSearchParams();
 
-  const { data, isLoading, refetch } = useQuery({
-    queryKey: ["admin-resources"],
-    queryFn: async () => {
-      const res = await fetch("/api/v1/admin/resources?hours=24");
-      const json = await res.json();
-      if (!json.ok) throw new Error(json.error?.message ?? "Failed to load telemetry");
-      return json.data;
-    },
-  });
+  const activeTab = searchParams.get("tab") ?? "overview";
+  const setTab = (next: string) => {
+    const p = new URLSearchParams(searchParams.toString());
+    p.set("tab", next);
+    router.replace(`/admin/resources?${p.toString()}`, { scroll: false });
+  };
 
-  const actionMut = useMutation({
-    mutationFn: async (payload: Record<string, unknown>) => {
+  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<Record<string, unknown> | null>(null);
+  const [jobsData, setJobsData] = useState<Record<string, unknown> | null>(
+    null,
+  );
+  const [customWorkerConcurrency, setCustomWorkerConcurrency] = useState(2);
+  const [customSyncInterval, setCustomSyncInterval] = useState(300);
+
+  const [previewDiffModal, setPreviewDiffModal] = useState<Record<
+    string,
+    unknown
+  > | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    kind: "MAINTENANCE" | "RESTORE_DEFAULTS" | "APPLY_PROFILE" | "REDRIVE";
+    profileName?: string;
+    jobId?: string;
+  } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [resJson, jobJson] = await Promise.all([
+        fetch("/api/v1/admin/resources?hours=24").then((r) => r.json()),
+        fetch("/api/v1/admin/operations?view=jobs").then((r) => r.json()),
+      ]);
+      if (resJson.ok) setData(resJson.data);
+      if (jobJson.ok) setJobsData(jobJson.data);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  async function postResourceAction(payload: Record<string, unknown>) {
+    setSubmitting(true);
+    try {
       const res = await fetch("/api/v1/admin/resources", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-      });
-      const json = await res.json();
-      if (!json.ok) throw new Error(json.error?.message ?? "Update failed");
-      return json.data;
-    },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin-resources"] }),
-  });
+      }).then((r) => r.json());
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return null;
+      }
+      await loadAll();
+      return res.data;
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
-  const live = data?.applicationMeasured?.liveWindow;
-  const infra = data?.infrastructureMeasured;
-  const db = data?.databaseMeasured;
-  const q = data?.queueMeasured;
-  const cost = data?.costControlIndicator;
+  const appMeasured = (data?.applicationMeasured ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const live = (appMeasured.liveWindow ?? {}) as Record<string, unknown>;
+  const dbMeasured = (data?.databaseMeasured ?? {}) as Record<string, unknown>;
+  const queueMeasured = (data?.queueMeasured ?? {}) as Record<string, unknown>;
+  const cost = (data?.costControlIndicator ?? {}) as Record<string, unknown>;
+  const profiles =
+    (data?.profiles as Array<{
+      id: string;
+      kind: string;
+      name: string;
+      isActive: boolean;
+      settings: Record<string, unknown>;
+    }>) ?? [];
+  const topConsumers = (data?.topConsumers ?? {}) as Record<
+    string,
+    Array<{ key: string; count: number }>
+  >;
+  const scheduledJobs =
+    (jobsData?.scheduledJobs as Array<Record<string, unknown>>) ?? [];
+  const dlqJobs = (jobsData?.dlqJobs as Array<Record<string, unknown>>) ?? [];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <PageHeader
-        title="System Resources & Cost Control Center"
-        subtitle="Real-time application, PostgreSQL, queue, device, and OS telemetry with administrative resource controls (§13)"
+        title={t("title")}
+        subtitle={t("subtitle")}
         actions={
-          <>
-            <Link
-              href="/admin/performance-profiles"
-              className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Manage Profiles ({data?.activeProfile?.name ?? "Resource Saver"})
-            </Link>
-            <ActionButton variant="secondary" onClick={() => refetch()}>
-              Refresh Snapshot
-            </ActionButton>
-          </>
+          <Button variant="secondary" onClick={() => void loadAll()}>
+            {tc("refresh")}
+          </Button>
         }
       />
 
-      {data?.resourceAlerts?.length > 0 && (
-        <DataCard title="Active Resource Alerts">
-          <div className="space-y-1.5">
-            {data.resourceAlerts.map(
-              (a: { code: string; severity: string; message: string }, i: number) => (
-                <div
-                  key={i}
-                  className="flex items-center gap-2 text-xs p-2 rounded bg-amber-50 border border-amber-200 text-amber-900"
-                >
-                  <StatusBadge value={a.severity} />
-                  <span className="font-mono font-semibold">{a.code}</span>
-                  <span>{a.message}</span>
-                </div>
-              ),
-            )}
+      <Tabs
+        value={activeTab}
+        onChange={setTab}
+        items={[
+          { key: "overview", label: t("tabs.overview") },
+          {
+            key: "profiles",
+            label: t("tabs.profiles"),
+            badge: profiles.length,
+          },
+          {
+            key: "jobs",
+            label: t("tabs.jobs"),
+            badge: scheduledJobs.length,
+          },
+          { key: "requests", label: t("tabs.requests") },
+          { key: "database", label: t("tabs.database") },
+          { key: "integrationTraffic", label: t("tabs.integrationTraffic") },
+          { key: "health", label: t("tabs.health") },
+        ]}
+      />
+
+      {loading || !data ? (
+        <Skeleton className="h-72 w-full" />
+      ) : activeTab === "overview" || activeTab === "health" ? (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <StatCard
+              label={t("cpuAndHeap")}
+              value={`${Number(live.cpuPct ?? 0)}% / ${Number(live.heapUsedMb ?? 0)} MB`}
+              hint={translateStatus("APPLICATION_MEASURED")}
+              tone="emerald"
+            />
+            <StatCard
+              label={t("eventLoopLag")}
+              value={`${Number(live.eventLoopLagP95Ms ?? 0)} ms`}
+              hint={translateStatus("APPLICATION_MEASURED")}
+            />
+            <StatCard
+              label={t("dbActivity")}
+              value={`${Number(live.dbQueries ?? 0)} / ${Number(live.dbWrites ?? 0)}`}
+              hint={translateStatus("DATABASE_MEASURED")}
+              tone="sky"
+            />
+            <StatCard
+              label={t("queueDepth")}
+              value={`${Number(queueMeasured.pendingJobs ?? 0)} / ${Number(queueMeasured.failedJobs ?? 0)}`}
+              hint={translateStatus("DATABASE_MEASURED")}
+              tone={Number(queueMeasured.failedJobs ?? 0) > 0 ? "amber" : "emerald"}
+            />
+            <StatCard
+              label={t("relativePressure")}
+              value={`${Number(cost.relativePressureIndex ?? 0)} / 100`}
+              hint={translateStatus(String(cost.band ?? "LOW"))}
+              tone={cost.band === "HIGH" ? "rose" : "emerald"}
+            />
           </div>
+
+          <DataCard title={t("tabs.overview")}>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="flex items-center justify-between rounded-xl border border-slate-200 p-4">
+                <span className="text-xs font-semibold text-slate-900">
+                  {t("maintenanceMode")}
+                </span>
+                <Button
+                  size="sm"
+                  variant={data.maintenanceMode ? "primary" : "danger"}
+                  onClick={() => setConfirmAction({ kind: "MAINTENANCE" })}
+                >
+                  {data.maintenanceMode ? tc("deactivate") : tc("activate")}
+                </Button>
+              </div>
+              <div className="flex items-center justify-between rounded-xl border border-slate-200 p-4">
+                <Switch
+                  checked={Boolean(data.liveUpdatesEnabled)}
+                  onChange={async (next) => {
+                    await postResourceAction({
+                      action: "update_setting",
+                      key: "realtime.liveUpdatesEnabled",
+                      value: next,
+                      reason: "SSE toggle",
+                    });
+                    toast("success", tc("operationSucceeded"));
+                  }}
+                  label={t("liveSseUpdates")}
+                />
+              </div>
+            </div>
+          </DataCard>
+        </div>
+      ) : activeTab === "profiles" ? (
+        <div className="space-y-6">
+          <div className="flex justify-end">
+            <Button
+              variant="secondary"
+              onClick={() => setConfirmAction({ kind: "RESTORE_DEFAULTS" })}
+            >
+              {t("restoreDefaults")}
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            {profiles.map((p) => (
+              <DataCard
+                key={p.id}
+                title={translateStatus(p.kind)}
+                actions={
+                  <StatusBadge value={p.isActive ? "ACTIVE" : "INACTIVE"} />
+                }
+              >
+                <div className="space-y-2 text-xs text-slate-600 mb-4">
+                  <div className="flex justify-between">
+                    <span>Workers:</span>
+                    <strong className="font-mono text-slate-900">
+                      {String(p.settings.workerConcurrency)}
+                    </strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Sync (s):</span>
+                    <strong className="font-mono text-slate-900">
+                      {String(p.settings.syncIntervalSeconds)}
+                    </strong>
+                  </div>
+                </div>
+
+                {p.kind === "CUSTOM" && (
+                  <div className="space-y-2 mb-3 border-t border-slate-100 pt-2">
+                    <FormField label="Workers">
+                      <Input
+                        type="number"
+                        min={1}
+                        max={32}
+                        value={customWorkerConcurrency}
+                        onChange={(e) =>
+                          setCustomWorkerConcurrency(Number(e.target.value))
+                        }
+                      />
+                    </FormField>
+                    <FormField label="Sync (s)">
+                      <Input
+                        type="number"
+                        min={30}
+                        value={customSyncInterval}
+                        onChange={(e) =>
+                          setCustomSyncInterval(Number(e.target.value))
+                        }
+                      />
+                    </FormField>
+                  </div>
+                )}
+
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="flex-1"
+                    onClick={async () => {
+                      const diff = await postResourceAction({
+                        action: "preview_profile",
+                        profileName: p.name,
+                        ...(p.kind === "CUSTOM"
+                          ? {
+                              customSettings: {
+                                workerConcurrency: customWorkerConcurrency,
+                                syncIntervalSeconds: customSyncInterval,
+                              },
+                            }
+                          : {}),
+                      });
+                      if (diff) setPreviewDiffModal(diff as Record<string, unknown>);
+                    }}
+                  >
+                    {t("previewProfile")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="flex-1"
+                    onClick={() =>
+                      setConfirmAction({
+                        kind: "APPLY_PROFILE",
+                        profileName: p.name,
+                      })
+                    }
+                  >
+                    {t("applyProfile")}
+                  </Button>
+                </div>
+              </DataCard>
+            ))}
+          </div>
+        </div>
+      ) : activeTab === "jobs" ? (
+        <div className="space-y-6">
+          <DataCard title={t("tabs.jobs")}>
+            <DataTable
+              data={scheduledJobs}
+              rowKey={(j) => String(j.id)}
+              columns={[
+                {
+                  key: "name",
+                  header: tc("name"),
+                  render: (j) => (
+                    <span className="font-semibold text-slate-900">
+                      {String(j.name)}
+                    </span>
+                  ),
+                },
+                {
+                  key: "queue",
+                  header: tc("code"),
+                  render: (j) => (
+                    <span className="font-mono text-xs">{String(j.queue)}</span>
+                  ),
+                },
+                {
+                  key: "cron",
+                  header: tc("time"),
+                  render: (j) => (
+                    <span className="font-mono text-xs">{String(j.cron)}</span>
+                  ),
+                },
+                {
+                  key: "status",
+                  header: tc("status"),
+                  render: (j) => (
+                    <StatusBadge value={j.enabled ? "ACTIVE" : "DISABLED"} />
+                  ),
+                },
+                {
+                  key: "actions",
+                  header: tc("actions"),
+                  align: "end",
+                  render: (j) => (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={async () => {
+                        await fetch("/api/v1/admin/operations", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            action: "update_scheduled_job",
+                            id: j.id,
+                            enabled: !j.enabled,
+                          }),
+                        });
+                        toast("success", tc("operationSucceeded"));
+                        await loadAll();
+                      }}
+                    >
+                      {j.enabled ? tc("deactivate") : tc("activate")}
+                    </Button>
+                  ),
+                },
+              ]}
+            />
+          </DataCard>
+
+          <DataCard title={t("redriveJob")}>
+            <DataTable
+              data={dlqJobs}
+              rowKey={(d) => String(d.id)}
+              columns={[
+                {
+                  key: "name",
+                  header: tc("name"),
+                  render: (d) => (
+                    <span className="font-mono font-semibold">
+                      {String(d.name)}
+                    </span>
+                  ),
+                },
+                {
+                  key: "actions",
+                  header: tc("actions"),
+                  align: "end",
+                  render: (d) => (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        setConfirmAction({
+                          kind: "REDRIVE",
+                          jobId: String(d.id),
+                        })
+                      }
+                    >
+                      {t("redriveJob")}
+                    </Button>
+                  ),
+                },
+              ]}
+            />
+          </DataCard>
+        </div>
+      ) : activeTab === "database" ? (
+        <DataCard
+          title={`${t("tabs.database")} (${formatBytes(Number(dbMeasured.databaseSizeBytes ?? 0))})`}
+        >
+          <DataTable
+            data={
+              (dbMeasured.topTables as Array<{ table: string; bytes: number }>) ??
+              []
+            }
+            rowKey={(tb) => tb.table}
+            columns={[
+              {
+                key: "table",
+                header: tc("name"),
+                render: (tb) => (
+                  <span className="font-mono font-semibold">{tb.table}</span>
+                ),
+              },
+              {
+                key: "size",
+                header: tc("status"),
+                align: "end",
+                render: (tb) => (
+                  <span className="font-mono">{formatBytes(tb.bytes)}</span>
+                ),
+              },
+            ]}
+          />
+        </DataCard>
+      ) : activeTab === "integrationTraffic" ? (
+        <DataCard title={t("tabs.integrationTraffic")}>
+          <DataTable
+            data={[
+              ...(topConsumers.sources ?? []),
+              ...(topConsumers.devices ?? []),
+            ]}
+            rowKey={(e, i) => `${e.key}-${i}`}
+            columns={[
+              {
+                key: "key",
+                header: tc("code"),
+                render: (e) => <span className="font-mono">{e.key}</span>,
+              },
+              {
+                key: "count",
+                header: tc("status"),
+                align: "end",
+                render: (e) => (
+                  <span className="font-mono font-bold">{e.count}</span>
+                ),
+              },
+            ]}
+          />
+        </DataCard>
+      ) : (
+        <DataCard title={t("tabs.requests")}>
+          <DataTable
+            data={topConsumers.endpoints ?? []}
+            rowKey={(e) => e.key}
+            columns={[
+              {
+                key: "endpoint",
+                header: tc("code"),
+                render: (e) => <span className="font-mono">{e.key}</span>,
+              },
+              {
+                key: "count",
+                header: tc("status"),
+                align: "end",
+                render: (e) => (
+                  <span className="font-mono font-bold">{e.count}</span>
+                ),
+              },
+            ]}
+          />
         </DataCard>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-        <StatCard
-          label="Process CPU & Heap"
-          value={
-            isLoading
-              ? "..."
-              : `${live?.cpuPct ?? 0}% / ${live?.heapUsedMb ?? 0} MB`
-          }
-          hint={`APPLICATION_MEASURED • Peak RSS ${data?.applicationMeasured?.peaks?.peakRssMb ?? 0} MB`}
-          tone="emerald"
-        />
-        <StatCard
-          label="Event Loop p95 Lag"
-          value={`${live?.eventLoopLagP95Ms ?? 0} ms`}
-          hint={`APPLICATION_MEASURED • Max ${live?.eventLoopLagMaxMs ?? 0} ms`}
-        />
-        <StatCard
-          label="PostgreSQL Activity"
-          value={`${live?.dbQueries ?? 0} q / ${live?.dbWrites ?? 0} w`}
-          hint={`DATABASE_MEASURED • ${db?.connectionsTotal ?? 0} total conns`}
-          tone="sky"
-        />
-        <StatCard
-          label="Queue Depth & DLQ"
-          value={`${q?.pendingJobs ?? 0} pending / ${q?.failedJobs ?? 0} failed`}
-          hint={`DATABASE_MEASURED • ${q?.activeJobs ?? 0} active`}
-          tone={(q?.failedJobs ?? 0) > 0 ? "amber" : "emerald"}
-        />
-        <StatCard
-          label="Relative Resource Pressure"
-          value={`${cost?.relativePressureIndex ?? 0} / 100 (${cost?.band ?? "LOW"})`}
-          hint="ESTIMATED_RELATIVE_INDICATOR (Non-fabricated)"
-          tone={cost?.band === "HIGH" ? "rose" : "emerald"}
-        />
-      </div>
-
-      <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
-        <strong>Measurement Transparency (§13.1):</strong>{" "}
-        {cost?.disclaimer ??
-          "Application, database, and infrastructure metrics are reported separately. Cloud hosting dollar bills are never fabricated."}
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <DataCard
-          title="Administrative Cost & Acquisition Controls"
-          subtitle="Pause non-essential traffic, toggle SSE live streams, or enter maintenance mode"
-        >
-          <div className="space-y-3 text-xs">
-            <div className="flex items-center justify-between py-2 border-b border-slate-100">
-              <div>
-                <div className="font-semibold text-slate-900">
-                  Maintenance Mode
-                </div>
-                <div className="text-slate-500">
-                  Pauses non-admin mutations and background source acquisition
-                </div>
-              </div>
-              <ActionButton
-                variant={data?.maintenanceMode ? "primary" : "danger"}
-                onClick={() =>
-                  actionMut.mutate({
-                    action: "update_setting",
-                    key: "system.maintenanceMode",
-                    value: !data?.maintenanceMode,
-                    reason: "Toggled from Cost Control Center",
-                  })
-                }
-              >
-                {data?.maintenanceMode ? "Exit Maintenance" : "Enable Maintenance"}
-              </ActionButton>
-            </div>
-
-            <div className="flex items-center justify-between py-2 border-b border-slate-100">
-              <div>
-                <div className="font-semibold text-slate-900">
-                  Optional SSE Live Updates ({live?.sseActiveConnections ?? 0} active)
-                </div>
-                <div className="text-slate-500">
-                  Disabled by default in Resource Saver to eliminate idle stream overhead
-                </div>
-              </div>
-              <ActionButton
-                variant="secondary"
-                onClick={() =>
-                  actionMut.mutate({
-                    action: "update_setting",
-                    key: "realtime.liveUpdatesEnabled",
-                    value: !data?.liveUpdatesEnabled,
-                    reason: "Toggled SSE from Cost Control Center",
-                  })
-                }
-              >
-                {data?.liveUpdatesEnabled ? "Disable SSE" : "Enable SSE"}
-              </ActionButton>
-            </div>
-
-            <div className="pt-1">
-              <div className="font-semibold text-slate-900 mb-2">
-                Per-Device Acquisition Pause / Resume
-              </div>
-              <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                {(data?.devices ?? []).map(
-                  (d: {
-                    id: string;
-                    code: string;
-                    name: string;
-                    connectionState: string;
-                    acquisitionPaused: boolean;
-                  }) => (
-                    <div
-                      key={d.id}
-                      className="flex items-center justify-between p-2 rounded border border-slate-200"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-semibold">{d.code}</span>
-                        <span>{d.name}</span>
-                        <StatusBadge value={d.connectionState} />
-                        {d.acquisitionPaused && <StatusBadge value="PAUSED" />}
-                      </div>
-                      <ActionButton
-                        variant="secondary"
-                        onClick={() =>
-                          actionMut.mutate({
-                            action: "toggle_device_pause",
-                            deviceId: d.id,
-                            paused: !d.acquisitionPaused,
-                            reason: "Operator cost-control toggle",
-                          })
-                        }
-                      >
-                        {d.acquisitionPaused ? "Resume" : "Pause"}
-                      </ActionButton>
-                    </div>
-                  ),
-                )}
-              </div>
-            </div>
-          </div>
-        </DataCard>
-
-        <DataCard
-          title="Infrastructure & PostgreSQL Storage Consumption"
-          subtitle="INFRASTRUCTURE_MEASURED & DATABASE_MEASURED"
-        >
-          <div className="grid grid-cols-2 gap-3 text-xs mb-4">
-            <div className="p-2.5 rounded bg-slate-50 border border-slate-200">
-              <div className="text-slate-500">Host OS Load & RAM</div>
-              <div className="font-semibold text-slate-900 mt-0.5">
-                {infra?.cpuCores ?? 0} cores • Load {infra?.loadAvg1m5m15m?.join(" / ")}
-              </div>
-              <div className="text-slate-600">
-                Free RAM: {infra?.osFreeMemoryMb ?? 0} / {infra?.osTotalMemoryMb ?? 0} MB
-              </div>
-            </div>
-            <div className="p-2.5 rounded bg-slate-50 border border-slate-200">
-              <div className="text-slate-500">PostgreSQL & File Storage</div>
-              <div className="font-semibold text-slate-900 mt-0.5">
-                DB Size: {formatBytes(db?.databaseSizeBytes ?? 0)}
-              </div>
-              <div className="text-slate-600">
-                Reports: {formatBytes(infra?.storageBytes?.reports ?? 0)} • Backups:{" "}
-                {formatBytes(infra?.storageBytes?.backups ?? 0)}
-              </div>
-            </div>
-          </div>
-
-          <div className="text-xs font-semibold text-slate-800 mb-1.5">
-            Top PostgreSQL Relations by Total Disk Footprint
-          </div>
-          <div className="overflow-x-auto max-h-48">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 text-slate-500">
-                  <th className="py-1 text-start">Table</th>
-                  <th className="py-1 text-end">Total Size</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {(db?.topTables ?? []).map(
-                  (t: { table: string; bytes: number }) => (
-                    <tr key={t.table}>
-                      <td className="py-1 font-mono">{t.table}</td>
-                      <td className="py-1 text-end tabular-nums">
-                        {formatBytes(t.bytes)}
-                      </td>
-                    </tr>
-                  ),
-                )}
-              </tbody>
-            </table>
-          </div>
-        </DataCard>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <DataCard
-          title="Top API Endpoint & Source Traffic Consumers"
-          subtitle="Bounded in-memory + rollup counters (zero per-request DB writes)"
-        >
-          <div className="grid grid-cols-2 gap-4 text-xs">
-            <div>
-              <div className="font-semibold text-slate-700 mb-1">By Endpoint</div>
-              {(data?.topConsumers?.endpoints ?? []).map(
-                (e: { key: string; count: number }) => (
-                  <div
-                    key={e.key}
-                    className="flex justify-between py-1 border-b border-slate-100"
-                  >
-                    <span className="font-mono truncate">{e.key}</span>
-                    <span className="font-semibold tabular-nums">{e.count}</span>
-                  </div>
+      {/* Profile Impact Preview Modal */}
+      <Modal
+        open={Boolean(previewDiffModal)}
+        onClose={() => setPreviewDiffModal(null)}
+        title={t("previewProfile")}
+        size="xl"
+        footer={
+          <Button
+            variant="secondary"
+            onClick={() => setPreviewDiffModal(null)}
+          >
+            {tc("close")}
+          </Button>
+        }
+      >
+        {previewDiffModal && (
+          <DataTable
+            data={
+              (previewDiffModal.diffs as Array<{
+                systemSettingKey: string;
+                currentValue: unknown;
+                nextValue: unknown;
+                applyMode: string;
+              }>) ?? []
+            }
+            rowKey={(d) => d.systemSettingKey}
+            columns={[
+              {
+                key: "key",
+                header: tc("code"),
+                render: (d) => (
+                  <span className="font-mono text-xs">
+                    {d.systemSettingKey}
+                  </span>
                 ),
-              )}
-            </div>
-            <div>
-              <div className="font-semibold text-slate-700 mb-1">
-                By Device / Source
-              </div>
-              {[
-                ...(data?.topConsumers?.sources ?? []),
-                ...(data?.topConsumers?.devices ?? []),
-              ]
-                .slice(0, 10)
-                .map((e: { key: string; count: number }, idx: number) => (
-                  <div
-                    key={`${e.key}-${idx}`}
-                    className="flex justify-between py-1 border-b border-slate-100"
-                  >
-                    <span className="font-mono truncate">{e.key}</span>
-                    <span className="font-semibold tabular-nums">{e.count}</span>
-                  </div>
-                ))}
-            </div>
-          </div>
-        </DataCard>
+              },
+              {
+                key: "cur",
+                header: tc("previous"),
+                render: (d) => (
+                  <span className="font-mono text-xs">
+                    {String(d.currentValue)}
+                  </span>
+                ),
+              },
+              {
+                key: "next",
+                header: tc("next"),
+                render: (d) => (
+                  <span className="font-mono text-xs font-bold">
+                    {String(d.nextValue)}
+                  </span>
+                ),
+              },
+              {
+                key: "mode",
+                header: ts("applyMode"),
+                render: (d) => <StatusBadge value={d.applyMode} />,
+              },
+            ]}
+          />
+        )}
+      </Modal>
 
-        <DataCard
-          title="Idle Baseline Windows"
-          subtitle="Recorded telemetry windows where 0 HTTP requests, 0 jobs, and 0 SSE streams were active"
-        >
-          {(data?.applicationMeasured?.idleBaselineHistory ?? []).length === 0 ? (
-            <div className="text-xs text-slate-500 py-4">
-              No idle rollup windows persisted in the selected timeframe yet (run{" "}
-              <code>npm run perf:idle</code> or wait for worker telemetry rollup).
-            </div>
-          ) : (
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 text-slate-500">
-                  <th className="py-1 text-start">Process</th>
-                  <th className="py-1 text-start">Window</th>
-                  <th className="py-1 text-end">CPU %</th>
-                  <th className="py-1 text-end">RSS MB</th>
-                  <th className="py-1 text-end">DB Queries</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
-                {data.applicationMeasured.idleBaselineHistory.map(
-                  (
-                    w: {
-                      process: string;
-                      windowStart: string;
-                      cpuPct: number;
-                      rssMb: number;
-                      dbQueries: number;
+      {/* Resource Control ConfirmDialog */}
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        onClose={() => setConfirmAction(null)}
+        title={
+          confirmAction?.kind === "MAINTENANCE"
+            ? t("maintenanceMode")
+            : confirmAction?.kind === "RESTORE_DEFAULTS"
+              ? t("restoreDefaults")
+              : confirmAction?.kind === "REDRIVE"
+                ? t("redriveJob")
+                : t("applyProfile")
+        }
+        description={confirmAction?.profileName ?? ""}
+        confirmLabel={tc("confirm")}
+        tone={confirmAction?.kind === "MAINTENANCE" ? "danger" : "warning"}
+        loading={submitting}
+        onConfirm={async () => {
+          if (!confirmAction) return;
+          if (confirmAction.kind === "MAINTENANCE") {
+            await postResourceAction({
+              action: "update_setting",
+              key: "system.maintenanceMode",
+              value: !data?.maintenanceMode,
+              reason: "Toggled Maintenance Mode",
+            });
+          } else if (confirmAction.kind === "RESTORE_DEFAULTS") {
+            await postResourceAction({ action: "restore_defaults" });
+          } else if (confirmAction.kind === "APPLY_PROFILE") {
+            await postResourceAction({
+              action: "apply_profile",
+              profileName: confirmAction.profileName,
+              reason: "Applied performance profile",
+              ...(confirmAction.profileName === "Custom"
+                ? {
+                    customSettings: {
+                      workerConcurrency: customWorkerConcurrency,
+                      syncIntervalSeconds: customSyncInterval,
                     },
-                    i: number,
-                  ) => (
-                    <tr key={i}>
-                      <td className="py-1 font-mono">{w.process}</td>
-                      <td className="py-1">
-                        {new Date(w.windowStart).toLocaleTimeString()}
-                      </td>
-                      <td className="py-1 text-end">{w.cpuPct}%</td>
-                      <td className="py-1 text-end">{w.rssMb}</td>
-                      <td className="py-1 text-end">{w.dbQueries}</td>
-                    </tr>
-                  ),
-                )}
-              </tbody>
-            </table>
-          )}
-        </DataCard>
-      </div>
+                  }
+                : {}),
+            });
+          } else if (confirmAction.kind === "REDRIVE") {
+            await fetch("/api/v1/admin/operations", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "redrive_dlq",
+                jobId: confirmAction.jobId,
+                targetQueue: "proc.ingest",
+              }),
+            });
+            await loadAll();
+          }
+          toast("success", tc("operationSucceeded"));
+          setConfirmAction(null);
+        }}
+      />
     </div>
+  );
+}
+
+export default function SystemResourcesPage() {
+  return (
+    <Suspense fallback={<Skeleton className="h-72 w-full" />}>
+      <SystemResourcesWorkspace />
+    </Suspense>
   );
 }

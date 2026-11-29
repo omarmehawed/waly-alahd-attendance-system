@@ -16,10 +16,55 @@ export const GET = apiHandler(
     querySchema: z.object({
       branchId: z.string().uuid().optional(),
       status: z.string().optional(),
+      includeMeta: z.coerce.boolean().optional(),
     }),
   },
   async ({ actor, query }) => {
-    return listDevicesWithCapabilities(actor, query);
+    const base = await listDevicesWithCapabilities(actor, query);
+    if (!query.includeMeta) return base;
+
+    const prisma = getPrisma();
+    const [deviceGroups, deviceUsers, recentCommands, healthLogs] =
+      await Promise.all([
+        prisma.deviceGroup.findMany({
+          include: {
+            members: { select: { deviceId: true } },
+            _count: { select: { members: true } },
+          },
+          orderBy: { code: "asc" },
+        }),
+        prisma.deviceUser.findMany({
+          orderBy: { lastSeenAt: "desc" },
+          take: 150,
+        }),
+        prisma.deviceCommand.findMany({
+          orderBy: { createdAt: "desc" },
+          take: 100,
+        }),
+        prisma.deviceHealthLog.findMany({
+          orderBy: { createdAt: "desc" },
+          take: 80,
+        }),
+      ]);
+    const devMap = new Map(
+      base.rows.map((d) => [d.id, { code: d.code, name: d.name }]),
+    );
+    return {
+      ...base,
+      deviceGroups,
+      deviceUsers: deviceUsers.map((u) => ({
+        ...u,
+        device: devMap.get(u.deviceId) ?? null,
+      })),
+      recentCommands: recentCommands.map((c) => ({
+        ...c,
+        device: devMap.get(c.deviceId) ?? null,
+      })),
+      healthLogs: healthLogs.map((h) => ({
+        ...h,
+        device: devMap.get(h.deviceId) ?? null,
+      })),
+    };
   },
 );
 

@@ -1,2 +1,5 @@
-import DailyAttendancePage from "@/app/(dashboard)/attendance/daily/page";
-export default DailyAttendancePage;
+import { redirect } from "next/navigation";
+
+export default function EmployeeStatementsRedirectPage() {
+  redirect("/attendance/daily?tab=statements");
+}

@@ -1,15 +1,27 @@
 "use client";
 
-import Link from "next/link";
-import { useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useTranslations } from "next-intl";
 import {
   PageHeader,
   DataCard,
-  ActionButton,
+  StatCard,
+  Button,
   StatusBadge,
+  Tabs,
+  FormField,
+  Input,
+  Skeleton,
 } from "@/components/ui/enterprise";
+import { ConfirmDialog, TechnicalDetails } from "@/components/ui/overlays";
+import { DataTable } from "@/components/ui/data-table";
+import { ManualImportWizard } from "@/components/domain/manual-import-wizard";
+import { DataCoveragePanel } from "@/components/domain/data-coverage-panel";
+import { useToast } from "@/components/ui/toast";
+import { useEnumTranslator } from "@/i18n/enums";
 
-interface SourceCard {
+interface SourceCardItem {
   id: string;
   kind: "ZKBIO_TIME" | "ADMS_PUSH" | "MANUAL_FILE_IMPORT";
   name: string;
@@ -22,195 +34,519 @@ interface SourceCard {
   healthStatus: string;
 }
 
-export default function SourceManagerPage() {
+function DataSourcesWorkspace() {
+  const t = useTranslations("sources");
+  const tc = useTranslations("common");
+  const { translateStatus, formatDateTime } = useEnumTranslator();
+  const { toast } = useToast();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const activeTab = searchParams.get("tab") ?? "activeSource";
+  const setTab = (next: string) => {
+    const p = new URLSearchParams(searchParams.toString());
+    p.set("tab", next);
+    router.replace(`/sources?${p.toString()}`, { scroll: false });
+  };
+
+  const [loading, setLoading] = useState(true);
+  const [orgId, setOrgId] = useState("");
   const [activeMode, setActiveMode] = useState("DISABLED");
   const [configVersion, setConfigVersion] = useState(1);
-  const [sources, setSources] = useState<SourceCard[]>([]);
+  const [sources, setSources] = useState<SourceCardItem[]>([]);
   const [history, setHistory] = useState<Array<Record<string, unknown>>>([]);
-  const [reason, setReason] = useState("Operational source cutover");
-  const [lastReport, setLastReport] = useState<Record<string, unknown> | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [agents, setAgents] = useState<Array<Record<string, unknown>>>([]);
+  const [admsDiag, setAdmsDiag] = useState<Record<string, unknown>>({});
 
-  async function loadOverview() {
-    const res = await fetch("/api/v1/sources").then((r) => r.json());
-    if (res.ok) {
-      setActiveMode(res.data.active.mode);
-      setConfigVersion(res.data.active.configVersion);
-      setSources(res.data.sources);
-      setHistory(res.data.history);
+  // ZKBio config form (starts clean — zero prefilled dev strings!)
+  const [baseUrl, setBaseUrl] = useState("");
+  const [apiToken, setApiToken] = useState("");
+  const [agentName, setAgentName] = useState("");
+  const [probeResult, setProbeResult] = useState<Record<string, unknown> | null>(
+    null,
+  );
+  const [agentCreds, setAgentCreds] = useState<Record<string, unknown> | null>(
+    null,
+  );
+
+  // Switch confirmation
+  const [switchTarget, setSwitchTarget] = useState<
+    "DISABLED" | "ZKBIO_TIME" | "ADMS_PUSH" | "MANUAL_FILE_IMPORT" | null
+  >(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [o, s] = await Promise.all([
+        fetch("/api/v1/organizations").then((r) => r.json()),
+        fetch("/api/v1/sources").then((r) => r.json()),
+      ]);
+      if (o.ok) setOrgId(o.data.id);
+      if (s.ok) {
+        setActiveMode(s.data.active.mode);
+        setConfigVersion(s.data.active.configVersion);
+        setSources(s.data.sources ?? []);
+        setHistory(s.data.history ?? []);
+        setAgents(s.data.agents ?? []);
+        setAdmsDiag(s.data.admsDiagnostics ?? {});
+      }
+    } finally {
+      setLoading(false);
     }
-  }
-
-  useEffect(() => {
-    void loadOverview();
   }, []);
 
-  async function switchMode(
-    targetMode: "DISABLED" | "ZKBIO_TIME" | "ADMS_PUSH" | "MANUAL_FILE_IMPORT",
-  ) {
-    setError(null);
-    const res = await fetch("/api/v1/sources", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        op: "SWITCH_MODE",
-        targetMode,
-        reason,
-      }),
-    }).then((r) => r.json());
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
 
-    if (!res.ok) {
-      setError(res.error?.message ?? "Source switch failed");
-      return;
+  async function testZkbioConnection() {
+    if (!baseUrl.trim()) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/v1/sources", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "TEST_ZKBIO",
+          baseUrl,
+          apiToken: apiToken || undefined,
+        }),
+      }).then((r) => r.json());
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
+      }
+      setProbeResult(res.data);
+      toast("success", tc("operationSucceeded"));
+    } finally {
+      setSubmitting(false);
     }
-    setLastReport(res.data.report);
-    await loadOverview();
   }
 
-  const configHref: Record<string, string> = {
-    ZKBIO_TIME: "/sources/zkbio",
-    ADMS_PUSH: "/sources/adms",
-    MANUAL_FILE_IMPORT: "/sources/manual-import",
+  async function saveZkbioConfig(e: FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/v1/sources", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "CONFIGURE",
+          data: {
+            kind: "ZKBIO_TIME",
+            config: { baseUrl },
+            secretToken: apiToken || undefined,
+          },
+        }),
+      }).then((r) => r.json());
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
+      }
+      toast("success", tc("operationSucceeded"));
+      setApiToken("");
+      await loadAll();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function registerAgent(e: FormEvent) {
+    e.preventDefault();
+    if (!agentName.trim()) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/v1/sources", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "REGISTER_AGENT",
+          organizationId: orgId || undefined,
+          name: agentName.trim(),
+          syncIntervalSeconds: 300,
+        }),
+      }).then((r) => r.json());
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
+      }
+      setAgentCreds(res.data);
+      setAgentName("");
+      toast("success", tc("operationSucceeded"));
+      await loadAll();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const tabForKind: Record<string, string> = {
+    ZKBIO_TIME: "zkbioTime",
+    ADMS_PUSH: "adms",
+    MANUAL_FILE_IMPORT: "manualImport",
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <PageHeader
-        title="مدير مصادر البيانات الحصري / Exclusive Data Source Manager"
-        subtitle={`System-wide Active Mode: ${activeMode} (Config v${configVersion}) — Only ONE acquisition source may be active at a time (§08)`}
+        title={t("title")}
+        subtitle={t("subtitle")}
         actions={
-          activeMode !== "DISABLED" ? (
-            <ActionButton
-              variant="danger"
-              onClick={() => void switchMode("DISABLED")}
-            >
-              إيقاف الاستقبال (DISABLED) / Disable All Acquisition
-            </ActionButton>
-          ) : undefined
+          <>
+            <StatusBadge value={activeMode} />
+            <span className="font-mono text-xs text-slate-500">
+              v{configVersion}
+            </span>
+            {activeMode !== "DISABLED" && (
+              <Button
+                variant="danger"
+                onClick={() => setSwitchTarget("DISABLED")}
+              >
+                {t("disableAcquisition")}
+              </Button>
+            )}
+          </>
         }
       />
 
-      {error && (
-        <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
-          {error}
+      <Tabs
+        value={activeTab}
+        onChange={setTab}
+        items={[
+          { key: "activeSource", label: t("tabs.activeSource") },
+          { key: "zkbioTime", label: t("tabs.zkbioTime") },
+          { key: "adms", label: t("tabs.adms") },
+          { key: "manualImport", label: t("tabs.manualImport") },
+          {
+            key: "syncHistory",
+            label: t("tabs.syncHistory"),
+            badge: history.length,
+          },
+          { key: "dataCoverage", label: t("tabs.dataCoverage") },
+        ]}
+      />
+
+      {loading ? (
+        <Skeleton className="h-72 w-full" />
+      ) : activeTab === "activeSource" ? (
+        <div className="space-y-6">
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
+            {t("exclusiveBanner")}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            {sources.map((src) => {
+              const isActive = activeMode === src.kind;
+              return (
+                <div
+                  key={src.id}
+                  className={`rounded-xl border-2 bg-white p-5 shadow-2xs flex flex-col justify-between gap-4 transition-all ${
+                    isActive
+                      ? "border-emerald-600 ring-2 ring-emerald-100"
+                      : "border-slate-200"
+                  }`}
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <StatusBadge value={src.kind} />
+                      <StatusBadge value={isActive ? "ACTIVE" : "INACTIVE"} />
+                    </div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      {translateStatus(src.kind)}
+                    </h2>
+
+                    <div className="grid grid-cols-2 gap-2.5 border-t border-slate-100 pt-3 text-xs">
+                      <div>
+                        <span className="text-slate-500">
+                          {t("configured")}:
+                        </span>{" "}
+                        <strong>
+                          {src.configured ? tc("yes") : tc("no")}
+                        </strong>
+                      </div>
+                      <div>
+                        <StatusBadge value={src.healthStatus} />
+                      </div>
+                      <div>
+                        <span className="text-slate-500">
+                          {t("receivedEvents")}:
+                        </span>{" "}
+                        <strong className="font-mono">{src.receivedCount}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">
+                          {t("syncErrors")}:
+                        </span>{" "}
+                        <strong className="font-mono">{src.errorCount}</strong>
+                      </div>
+                      <div className="col-span-2">
+                        <span className="text-slate-500">
+                          {t("lastSuccess")}:
+                        </span>{" "}
+                        <span className="font-mono text-[11px]">
+                          {formatDateTime(src.lastSuccessAt)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-3">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setTab(tabForKind[src.kind] ?? "activeSource")}
+                    >
+                      {tc("edit")}
+                    </Button>
+                    {!isActive && (
+                      <Button
+                        size="sm"
+                        onClick={() => setSwitchTarget(src.kind)}
+                      >
+                        {t("activateExclusively")}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
-      )}
+      ) : activeTab === "zkbioTime" ? (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <DataCard title={t("tabs.zkbioTime")}>
+            <form onSubmit={saveZkbioConfig} className="space-y-4">
+              <FormField label={t("zkbioServerUrl")} required>
+                <Input
+                  required
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="http://192.168.1.50:8090"
+                />
+              </FormField>
+              <FormField label={t("zkbioApiToken")}>
+                <Input
+                  type="password"
+                  value={apiToken}
+                  onChange={(e) => setApiToken(e.target.value)}
+                />
+              </FormField>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  loading={submitting}
+                  onClick={() => void testZkbioConnection()}
+                >
+                  {t("testCompatibility")}
+                </Button>
+                <Button type="submit" loading={submitting}>
+                  {tc("save")}
+                </Button>
+              </div>
+            </form>
 
-      {/* Three Large Selectable Acquisition Source Cards (§08) */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {sources.map((src) => {
-          const isActive = activeMode === src.kind;
-          return (
-            <div
-              key={src.id}
-              className={`rounded-xl border-2 p-5 bg-white shadow-2xs flex flex-col justify-between gap-4 ${
-                isActive
-                  ? "border-emerald-600 ring-2 ring-emerald-100"
-                  : "border-slate-200"
-              }`}
-            >
-              <div className="space-y-2">
+            {probeResult && (
+              <div className="mt-4 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-mono font-bold text-slate-500">
-                    {src.kind}
+                  <span className="font-semibold text-slate-900">
+                    {t("testCompatibility")}
                   </span>
-                  <StatusBadge value={isActive ? "ACTIVE" : "INACTIVE"} />
+                  <StatusBadge
+                    value={probeResult.reachable ? "ONLINE" : "OFFLINE"}
+                  />
                 </div>
-                <h2 className="text-base font-bold text-slate-900">{src.name}</h2>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  {src.description}
-                </p>
+                <TechnicalDetails data={probeResult} />
+              </div>
+            )}
+          </DataCard>
 
-                <div className="grid grid-cols-2 gap-2 pt-2 text-xs border-t border-slate-100">
-                  <div>
-                    <span className="text-slate-500">Configured:</span>{" "}
-                    <strong>{src.configured ? "Yes" : "No"}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">Health:</span>{" "}
-                    <StatusBadge value={src.healthStatus} />
-                  </div>
-                  <div>
-                    <span className="text-slate-500">Received:</span>{" "}
-                    <strong className="font-mono">{src.receivedCount}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">Errors:</span>{" "}
-                    <strong className="font-mono">{src.errorCount}</strong>
-                  </div>
-                  <div className="col-span-2">
-                    <span className="text-slate-500">Last Success:</span>{" "}
-                    <span className="font-mono text-[11px]">
-                      {src.lastSuccessAt ? src.lastSuccessAt.slice(0, 19) : "Never"}
+          <DataCard title={t("registerLocalAgent")}>
+            <form onSubmit={registerAgent} className="flex gap-2 mb-4">
+              <Input
+                required
+                value={agentName}
+                onChange={(e) => setAgentName(e.target.value)}
+                placeholder={t("agentName")}
+              />
+              <Button type="submit" loading={submitting}>
+                {tc("add")}
+              </Button>
+            </form>
+
+            {agentCreds && (
+              <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs space-y-1.5">
+                <div className="font-semibold text-amber-950">
+                  {t("oneTimeCredentialsWarning")}
+                </div>
+                <div className="font-mono break-all">
+                  AGENT_API_KEY={String(agentCreds.agentApiKeyOnce)}
+                </div>
+                <div className="font-mono break-all">
+                  AGENT_HMAC_SECRET={String(agentCreds.agentHmacSecretOnce)}
+                </div>
+              </div>
+            )}
+
+            <DataTable
+              data={agents}
+              rowKey={(ag) => String(ag.id)}
+              columns={[
+                {
+                  key: "name",
+                  header: tc("name"),
+                  render: (ag) => (
+                    <span className="font-medium text-slate-900">
+                      {String(ag.name)}
                     </span>
+                  ),
+                },
+                {
+                  key: "prefix",
+                  header: tc("code"),
+                  render: (ag) => (
+                    <span className="font-mono text-xs">
+                      {String(ag.agentKeyPrefix)}
+                    </span>
+                  ),
+                },
+                {
+                  key: "status",
+                  header: tc("status"),
+                  render: (ag) => <StatusBadge value={String(ag.status)} />,
+                },
+              ]}
+            />
+          </DataCard>
+        </div>
+      ) : activeTab === "adms" ? (
+        <div className="space-y-6">
+          <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-950">
+            {t("admsSafetyNote")}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            {[
+              "/iclock/cdata",
+              "/iclock/getrequest",
+              "/iclock/devicecmd",
+              "/iclock/ping",
+            ].map((ep) => (
+              <StatCard
+                key={ep}
+                label={t("admsEndpointsTitle")}
+                value={ep}
+                tone="sky"
+              />
+            ))}
+          </div>
+
+          <DataCard title={t("admsEndpointsTitle")}>
+            <TechnicalDetails data={admsDiag} />
+          </DataCard>
+        </div>
+      ) : activeTab === "manualImport" ? (
+        <ManualImportWizard />
+      ) : activeTab === "syncHistory" ? (
+        <DataCard title={t("cutoverHistory")}>
+          <DataTable
+            data={history}
+            rowKey={(h) => String(h.id)}
+            columns={[
+              {
+                key: "time",
+                header: tc("createdAt"),
+                render: (h) => (
+                  <span className="font-mono text-xs">
+                    {formatDateTime(String(h.cutoverAt ?? h.startedAt))}
+                  </span>
+                ),
+              },
+              {
+                key: "transition",
+                header: tc("status"),
+                render: (h) => (
+                  <div className="flex items-center gap-2">
+                    <StatusBadge value={String(h.fromMode)} />
+                    <span>→</span>
+                    <StatusBadge value={String(h.toMode)} />
                   </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
-                <Link
-                  href={configHref[src.kind] ?? "/sources"}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold hover:bg-slate-50"
-                >
-                  Configure
-                </Link>
-                <Link
-                  href="/sources/import-history"
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold hover:bg-slate-50"
-                >
-                  View Logs
-                </Link>
-                {!isActive && (
-                  <ActionButton onClick={() => void switchMode(src.kind)}>
-                    تفعيل حصري / Activate Exclusively
-                  </ActionButton>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      <DataCard title="سبب التبديل الآمن / Cutover Audit Reason">
-        <input
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-          className="w-full max-w-lg px-3 py-1.5 text-xs border border-slate-300 rounded-md"
-        />
-      </DataCard>
-
-      {lastReport && (
-        <DataCard title="تقرير عملية التبديل الذرية / Atomic Source Switching Report">
-          <pre className="p-3 bg-slate-900 text-emerald-300 rounded-lg text-xs overflow-x-auto">
-            {JSON.stringify(lastReport, null, 2)}
-          </pre>
+                ),
+              },
+              {
+                key: "ver",
+                header: tc("version"),
+                render: (h) => (
+                  <span className="font-mono text-xs">
+                    v{String(h.fromConfigVersion)} → v
+                    {String(h.toConfigVersion)}
+                  </span>
+                ),
+              },
+              {
+                key: "reason",
+                header: tc("reason"),
+                render: (h) => String(h.reason ?? "—"),
+              },
+              {
+                key: "status",
+                header: tc("status"),
+                render: (h) => <StatusBadge value={String(h.status)} />,
+              },
+            ]}
+          />
         </DataCard>
+      ) : (
+        <DataCoveragePanel />
       )}
 
-      <DataCard title={`سجل تفعيل وتبديل المصادر / Source Activation History (${history.length})`}>
-        <table className="w-full text-xs">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="py-2 px-3 text-start">Cutover Time</th>
-              <th className="py-2 px-3 text-start">Transition</th>
-              <th className="py-2 px-3 text-start">Version Bump</th>
-              <th className="py-2 px-3 text-start">Reason</th>
-              <th className="py-2 px-3 text-start">Status</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {history.map((h) => (
-              <tr key={String(h.id)}>
-                <td className="py-2 px-3 font-mono">{String(h.cutoverAt ?? h.startedAt).slice(0, 19)}</td>
-                <td className="py-2 px-3 font-semibold">{String(h.fromMode)} → {String(h.toMode)}</td>
-                <td className="py-2 px-3 font-mono">v{String(h.fromConfigVersion)} → v{String(h.toConfigVersion)}</td>
-                <td className="py-2 px-3">{String(h.reason ?? "—")}</td>
-                <td className="py-2 px-3"><StatusBadge value={String(h.status)} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </DataCard>
+      {/* Atomic Source Switch ConfirmDialog */}
+      <ConfirmDialog
+        open={Boolean(switchTarget)}
+        onClose={() => setSwitchTarget(null)}
+        title={t("confirmSwitchTitle")}
+        description={
+          switchTarget
+            ? t("confirmSwitchDesc", {
+                target: translateStatus(switchTarget),
+              })
+            : ""
+        }
+        confirmLabel={tc("confirm")}
+        tone={switchTarget === "DISABLED" ? "danger" : "warning"}
+        requireReason
+        loading={submitting}
+        onConfirm={async (reason) => {
+          if (!switchTarget) return;
+          setSubmitting(true);
+          try {
+            const res = await fetch("/api/v1/sources", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                op: "SWITCH_MODE",
+                targetMode: switchTarget,
+                reason: reason || "Operational cutover",
+              }),
+            }).then((r) => r.json());
+            if (!res.ok) {
+              toast("error", res.error?.message ?? tc("operationFailed"));
+              return;
+            }
+            toast("success", tc("operationSucceeded"));
+            setSwitchTarget(null);
+            await loadAll();
+          } finally {
+            setSubmitting(false);
+          }
+        }}
+      />
     </div>
+  );
+}
+
+export default function SourceManagerPage() {
+  return (
+    <Suspense fallback={<Skeleton className="h-72 w-full" />}>
+      <DataSourcesWorkspace />
+    </Suspense>
   );
 }

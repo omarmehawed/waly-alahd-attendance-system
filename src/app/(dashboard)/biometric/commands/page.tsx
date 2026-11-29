@@ -1,2 +1,5 @@
-import DeviceUsersAndCommandsPage from "@/app/(dashboard)/biometric/device-users/page";
-export default DeviceUsersAndCommandsPage;
+import { redirect } from "next/navigation";
+
+export default function DeviceCommandsRedirectPage() {
+  redirect("/biometric/devices?tab=deviceCommands");
+}

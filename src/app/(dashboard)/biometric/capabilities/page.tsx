@@ -1,2 +1,5 @@
-import DeviceDashboardPage from "@/app/(dashboard)/biometric/dashboard/page";
-export default DeviceDashboardPage;
+import { redirect } from "next/navigation";
+
+export default function DeviceCapabilitiesRedirectPage() {
+  redirect("/biometric/devices?tab=deviceHealth");
+}

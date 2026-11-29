@@ -1,29 +1,33 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { getLocale, getTranslations } from "next-intl/server";
 import { getPrisma } from "@/infrastructure/db/prisma";
 import {
   PageHeader,
+  Breadcrumb,
   DataCard,
+  StatCard,
   StatusBadge,
+  EmptyState,
   formatSecondsHm,
 } from "@/components/ui/enterprise";
 
-const PROFILE_TABS = [
-  { key: "info", label: "1. Personal & Employment" },
-  { key: "org", label: "2. Organization & Branch" },
-  { key: "mapping", label: "3. Device Mapping" },
-  { key: "policies", label: "4. Attendance Policies" },
-  { key: "schedule", label: "5. Shift Schedule" },
-  { key: "timeline", label: "6. Attendance Timeline" },
-  { key: "daily", label: "7. Daily Attendance" },
-  { key: "monthly", label: "8. Monthly Summary" },
-  { key: "punches", label: "9. Raw Punches" },
-  { key: "sessions", label: "10. Work Sessions" },
-  { key: "leaves", label: "11. Leaves" },
-  { key: "exceptions", label: "12. Exceptions" },
-  { key: "overtime", label: "13. Overtime" },
-  { key: "adjustments", label: "14. Adjustments" },
-  { key: "audit", label: "15. Audit History" },
+const PROFILE_TAB_KEYS = [
+  "info",
+  "org",
+  "mapping",
+  "policies",
+  "schedule",
+  "timeline",
+  "daily",
+  "monthly",
+  "punches",
+  "sessions",
+  "leaves",
+  "exceptions",
+  "overtime",
+  "adjustments",
+  "audit",
 ] as const;
 
 export default async function EmployeeProfilePage({
@@ -35,8 +39,13 @@ export default async function EmployeeProfilePage({
 }) {
   const { id } = await params;
   const { tab = "info" } = await searchParams;
-  const prisma = getPrisma();
+  const locale = await getLocale();
+  const t = await getTranslations("employees");
+  const tc = await getTranslations("common");
+  const ta = await getTranslations("attendance");
+  const ts = await getTranslations("statuses");
 
+  const prisma = getPrisma();
   const emp = await prisma.employee.findUnique({
     where: { id },
     include: {
@@ -50,6 +59,7 @@ export default async function EmployeeProfilePage({
   const [
     branch,
     dept,
+    jobTitle,
     policies,
     rosters,
     results,
@@ -60,9 +70,14 @@ export default async function EmployeeProfilePage({
     adjustments,
     audits,
   ] = await Promise.all([
-    emp.branchId ? prisma.branch.findUnique({ where: { id: emp.branchId } }) : null,
+    emp.branchId
+      ? prisma.branch.findUnique({ where: { id: emp.branchId } })
+      : null,
     emp.departmentId
       ? prisma.department.findUnique({ where: { id: emp.departmentId } })
+      : null,
+    emp.jobTitleId
+      ? prisma.jobTitle.findUnique({ where: { id: emp.jobTitleId } })
       : null,
     prisma.policyAssignment.findMany({
       where: {
@@ -116,294 +131,556 @@ export default async function EmployeeProfilePage({
     }),
   ]);
 
+  const locName = (ar?: string | null, en?: string | null) =>
+    locale === "ar" ? ar || en || "—" : en || ar || "—";
+
+  const fmtDate = (d: Date | null) =>
+    d
+      ? new Intl.DateTimeFormat(locale === "ar" ? "ar-EG" : "en-GB", {
+          dateStyle: "medium",
+          timeZone: "Africa/Cairo",
+        }).format(d)
+      : "—";
+
+  const fmtDateTime = (d: Date | null) =>
+    d
+      ? new Intl.DateTimeFormat(locale === "ar" ? "ar-EG" : "en-GB", {
+          dateStyle: "short",
+          timeStyle: "short",
+          timeZone: "Africa/Cairo",
+        }).format(d)
+      : "—";
+
   const totalWorkedSec = results.reduce((a, r) => a + r.workedSeconds, 0);
   const totalOtSec = results.reduce((a, r) => a + r.overtimeSeconds, 0);
   const totalLateSec = results.reduce((a, r) => a + r.lateSeconds, 0);
-  const absentDays = results.filter((r) => r.attendanceStatus === "ABSENT").length;
+  const absentDays = results.filter(
+    (r) => r.attendanceStatus === "ABSENT",
+  ).length;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <PageHeader
-        title={`${emp.fullNameAr ?? emp.fullName} (${emp.employeeCode})`}
-        subtitle={`Origin: ${emp.origin} · Hospital Staff ID: ${emp.hospitalStaffId ?? "Standalone"}`}
+        breadcrumb={
+          <Breadcrumb
+            items={[
+              { label: t("title"), href: "/employees" },
+              { label: `${locName(emp.fullNameAr, emp.fullName)} (${emp.employeeCode})` },
+            ]}
+          />
+        }
+        title={`${locName(emp.fullNameAr, emp.fullName)} (${emp.employeeCode})`}
+        subtitle={
+          emp.hospitalStaffId
+            ? `${t("hospitalStaffId")}: ${emp.hospitalStaffId}`
+            : ts(emp.origin)
+        }
         actions={
           <>
+            <StatusBadge value={emp.origin} />
             <StatusBadge value={emp.isActive ? "ACTIVE" : "INACTIVE"} />
             <StatusBadge value={emp.employmentStatus} />
           </>
         }
       />
 
-      {/* 15 Employee Profile Tabs (§12) */}
-      <div className="flex flex-wrap gap-1.5 bg-white p-2 rounded-xl border border-slate-200">
-        {PROFILE_TABS.map((t) => (
+      {/* 15 Employee Profile Tabs */}
+      <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-white p-2 shadow-2xs">
+        {PROFILE_TAB_KEYS.map((key) => (
           <Link
-            key={t.key}
-            href={`/employees/${emp.id}?tab=${t.key}`}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-              tab === t.key
+            key={key}
+            href={`/employees/${emp.id}?tab=${key}`}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              tab === key
                 ? "bg-emerald-700 text-white"
-                : "text-slate-700 hover:bg-slate-100"
+                : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
             }`}
           >
-            {t.label}
+            {t(`profileTabs.${key}`)}
           </Link>
         ))}
       </div>
 
       {tab === "info" && (
-        <DataCard title="Personal & Employment Information">
+        <DataCard title={t("profileTabs.info")}>
           {emp.origin === "HOSPITAL_HR" && (
-            <div className="mb-3 p-2.5 rounded-md bg-sky-50 border border-sky-200 text-xs text-sky-900">
-              Hospital HR is authoritative for master identity fields ({emp.hrOwnedFields.join(", ") || "identity, status, department"}). Attendance-specific fields remain editable.
+            <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900">
+              {t("hrLockedNotice")}
             </div>
           )}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
-            <div><span className="text-slate-500">UUID:</span><div className="font-mono break-all">{emp.id}</div></div>
-            <div><span className="text-slate-500">Employee Code:</span><div className="font-mono font-semibold">{emp.employeeCode}</div></div>
-            <div><span className="text-slate-500">English Name:</span><div>{emp.fullName}</div></div>
-            <div><span className="text-slate-500">Arabic Name:</span><div>{emp.fullNameAr ?? "—"}</div></div>
-            <div><span className="text-slate-500">Hire Date:</span><div>{emp.hireDate ? emp.hireDate.toISOString().slice(0, 10) : "—"}</div></div>
-            <div><span className="text-slate-500">Termination Date:</span><div>{emp.terminationDate ? emp.terminationDate.toISOString().slice(0, 10) : "—"}</div></div>
-            <div><span className="text-slate-500">HR Event Version:</span><div>{emp.hrEventVersion?.toString() ?? "—"}</div></div>
-            <div><span className="text-slate-500">Groups:</span><div>{emp.groups.map((g) => g.group.code).join(", ") || "None"}</div></div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{t("employeeCode")}</div>
+              <div className="mt-1 font-mono font-bold text-slate-900">
+                {emp.employeeCode}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{tc("nameAr")}</div>
+              <div className="mt-1 font-semibold text-slate-900">
+                {emp.fullNameAr ?? "—"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{tc("nameEn")}</div>
+              <div className="mt-1 font-semibold text-slate-900">
+                {emp.fullName}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{t("jobTitle")}</div>
+              <div className="mt-1 font-medium text-slate-900">
+                {jobTitle ? locName(jobTitle.nameAr, jobTitle.nameEn) : "—"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{t("hireDate")}</div>
+              <div className="mt-1 font-mono">{fmtDate(emp.hireDate)}</div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{t("terminationDate")}</div>
+              <div className="mt-1 font-mono">
+                {fmtDate(emp.terminationDate)}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{t("tabs.groups")}</div>
+              <div className="mt-1 font-medium">
+                {emp.groups
+                  .map((g) => locName(g.group.nameAr, g.group.nameEn))
+                  .join("، ") || tc("none")}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+              <div className="text-slate-500">{t("attendanceNotes")}</div>
+              <div className="mt-1">{emp.attendanceNotes ?? "—"}</div>
+            </div>
           </div>
         </DataCard>
       )}
 
       {tab === "org" && (
-        <DataCard title="Organization, Branch & Department Assignment">
+        <DataCard title={t("profileTabs.org")}>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-            <div><span className="text-slate-500">Branch:</span><div className="font-semibold">{branch ? `${branch.code} — ${branch.nameAr}` : "Unassigned"}</div></div>
-            <div><span className="text-slate-500">Department:</span><div className="font-semibold">{dept ? `${dept.code} — ${dept.nameAr}` : "Unassigned"}</div></div>
-            <div><span className="text-slate-500">Status History Count:</span><div>{emp.statusHistory.length} transitions</div></div>
+            <div className="rounded-lg border border-slate-200 p-4">
+              <div className="text-slate-500">{t("branch")}</div>
+              <div className="mt-1 font-semibold text-slate-900">
+                {branch
+                  ? `${branch.code} — ${locName(branch.nameAr, branch.nameEn)}`
+                  : tc("none")}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-4">
+              <div className="text-slate-500">{t("department")}</div>
+              <div className="mt-1 font-semibold text-slate-900">
+                {dept
+                  ? `${dept.code} — ${locName(dept.nameAr, dept.nameEn)}`
+                  : tc("none")}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-4">
+              <div className="text-slate-500">{tc("status")}</div>
+              <div className="mt-1">
+                <StatusBadge value={emp.employmentStatus} />
+              </div>
+            </div>
           </div>
         </DataCard>
       )}
 
       {tab === "mapping" && (
         <DataCard
-          title={`Biometric Device Mappings (${emp.deviceMappings.length})`}
-          actions={<Link href="/biometric/employee-mapping" className="text-xs font-semibold text-emerald-700 hover:underline">Manage Mappings →</Link>}
+          title={t("profileTabs.mapping")}
+          actions={
+            <Link
+              href="/employees?tab=biometricMapping"
+              className="text-xs font-semibold text-emerald-700 hover:underline"
+            >
+              {t("mapPin")}
+            </Link>
+          }
         >
-          <table className="w-full text-xs">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="py-2 px-3 text-start">Scope</th>
-                <th className="py-2 px-3 text-start">PIN</th>
-                <th className="py-2 px-3 text-start">Valid From</th>
-                <th className="py-2 px-3 text-start">Valid To</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {emp.deviceMappings.map((m) => (
-                <tr key={m.id}>
-                  <td className="py-2 px-3 font-mono">{m.scopeKey}</td>
-                  <td className="py-2 px-3 font-mono font-bold">{m.pin}</td>
-                  <td className="py-2 px-3">{m.validFrom.toISOString()}</td>
-                  <td className="py-2 px-3">{m.validTo ? m.validTo.toISOString() : "ACTIVE"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          {emp.deviceMappings.length === 0 ? (
+            <EmptyState title={t("unmapped")} />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="py-2.5 px-3 text-start">{t("devicePin")}</th>
+                    <th className="py-2.5 px-3 text-start">
+                      {t("mappingScope")}
+                    </th>
+                    <th className="py-2.5 px-3 text-start">
+                      {tc("effectiveFrom")}
+                    </th>
+                    <th className="py-2.5 px-3 text-start">{tc("status")}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {emp.deviceMappings.map((m) => (
+                    <tr key={m.id}>
+                      <td className="py-2.5 px-3 font-mono font-bold">
+                        {m.pin}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono">{m.scopeKey}</td>
+                      <td className="py-2.5 px-3 font-mono">
+                        {fmtDateTime(m.validFrom)}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <StatusBadge value={m.validTo ? "INACTIVE" : "ACTIVE"} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </DataCard>
       )}
 
       {tab === "policies" && (
-        <DataCard title="Applicable Attendance Policies">
-          <ul className="space-y-2 text-xs">
-            {policies.map((p) => (
-              <li key={p.id} className="p-2.5 border border-slate-200 rounded-lg flex justify-between">
-                <span><strong>{p.policy.code}</strong> — {p.policy.name}</span>
-                <StatusBadge value={p.scopeType} />
-              </li>
-            ))}
-          </ul>
+        <DataCard title={t("profileTabs.policies")}>
+          {policies.length === 0 ? (
+            <EmptyState title={tc("noResultsTitle")} />
+          ) : (
+            <ul className="space-y-2 text-xs">
+              {policies.map((p) => (
+                <li
+                  key={p.id}
+                  className="flex items-center justify-between rounded-lg border border-slate-200 px-3.5 py-2.5"
+                >
+                  <span>
+                    <strong className="font-mono">{p.policy.code}</strong> —{" "}
+                    {p.policy.name}
+                  </span>
+                  <StatusBadge value={p.scopeType} />
+                </li>
+              ))}
+            </ul>
+          )}
         </DataCard>
       )}
 
       {tab === "schedule" && (
-        <DataCard title={`Shift Schedule (${rosters.length})`}>
-          <table className="w-full text-xs">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="py-2 px-3 text-start">Business Date</th>
-                <th className="py-2 px-3 text-start">Shift</th>
-                <th className="py-2 px-3 text-start">Start (UTC)</th>
-                <th className="py-2 px-3 text-start">End (UTC)</th>
-                <th className="py-2 px-3 text-start">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {rosters.map((r) => (
-                <tr key={r.id}>
-                  <td className="py-2 px-3 font-mono">{r.businessDate.toISOString().slice(0, 10)}</td>
-                  <td className="py-2 px-3 font-semibold">{r.shiftCode ?? "SHIFT"}</td>
-                  <td className="py-2 px-3 font-mono">{r.startAt.toISOString()}</td>
-                  <td className="py-2 px-3 font-mono">{r.endAt.toISOString()}</td>
-                  <td className="py-2 px-3"><StatusBadge value={r.status} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <DataCard title={t("profileTabs.schedule")}>
+          {rosters.length === 0 ? (
+            <EmptyState title={tc("noResultsTitle")} />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="py-2.5 px-3 text-start">{tc("date")}</th>
+                    <th className="py-2.5 px-3 text-start">
+                      {ta("scheduledShift")}
+                    </th>
+                    <th className="py-2.5 px-3 text-start">{tc("time")}</th>
+                    <th className="py-2.5 px-3 text-start">{tc("status")}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {rosters.map((r) => (
+                    <tr key={r.id}>
+                      <td className="py-2.5 px-3 font-mono">
+                        {r.businessDate.toISOString().slice(0, 10)}
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold">
+                        {r.shiftCode ?? "—"}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono">
+                        {fmtDateTime(r.startAt)} → {fmtDateTime(r.endAt)}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <StatusBadge value={r.status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </DataCard>
       )}
 
       {(tab === "daily" || tab === "timeline" || tab === "overtime") && (
-        <DataCard title="Calculated Attendance & Explanation Timeline">
-          <table className="w-full text-xs">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="py-2 px-2.5 text-start">Date</th>
-                <th className="py-2 px-2.5 text-start">First In</th>
-                <th className="py-2 px-2.5 text-start">Last Out</th>
-                <th className="py-2 px-2.5 text-start">Worked</th>
-                <th className="py-2 px-2.5 text-start">Late</th>
-                <th className="py-2 px-2.5 text-start">Overtime</th>
-                <th className="py-2 px-2.5 text-start">Attendance</th>
-                <th className="py-2 px-2.5 text-start">Calc / Coverage</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {results.map((r) => (
-                <tr key={r.id}>
-                  <td className="py-2 px-2.5 font-mono">{r.businessDate.toISOString().slice(0, 10)}</td>
-                  <td className="py-2 px-2.5 font-mono">{r.actualFirstIn ? r.actualFirstIn.toISOString().slice(11, 19) : "—"}</td>
-                  <td className="py-2 px-2.5 font-mono">{r.actualLastOut ? r.actualLastOut.toISOString().slice(11, 19) : "—"}</td>
-                  <td className="py-2 px-2.5 font-mono">{formatSecondsHm(r.workedSeconds)}</td>
-                  <td className="py-2 px-2.5 font-mono">{formatSecondsHm(r.lateSeconds)}</td>
-                  <td className="py-2 px-2.5 font-mono">{formatSecondsHm(r.overtimeSeconds)}</td>
-                  <td className="py-2 px-2.5"><StatusBadge value={r.attendanceStatus} /></td>
-                  <td className="py-2 px-2.5 space-x-1">
-                    <StatusBadge value={r.calculationStatus} />
-                    <StatusBadge value={r.completeness} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <DataCard title={t(`profileTabs.${tab}`)}>
+          {results.length === 0 ? (
+            <EmptyState title={tc("noResultsTitle")} />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="py-2.5 px-3 text-start">{tc("date")}</th>
+                    <th className="py-2.5 px-3 text-start">
+                      {ta("actualInOut")}
+                    </th>
+                    <th className="py-2.5 px-3 text-start">
+                      {ta("workedHours")} / {ta("requiredHours")}
+                    </th>
+                    <th className="py-2.5 px-3 text-start">
+                      {ta("lateness")}
+                    </th>
+                    <th className="py-2.5 px-3 text-start">{ta("overtime")}</th>
+                    <th className="py-2.5 px-3 text-start">{tc("status")}</th>
+                    <th className="py-2.5 px-3 text-start">
+                      {ta("completeness")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {results.map((r) => (
+                    <tr key={r.id}>
+                      <td className="py-2.5 px-3 font-mono">
+                        {r.businessDate.toISOString().slice(0, 10)}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono">
+                        {fmtDateTime(r.actualFirstIn)} →{" "}
+                        {fmtDateTime(r.actualLastOut)}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono">
+                        {formatSecondsHm(r.workedSeconds)} /{" "}
+                        {formatSecondsHm(r.requiredSeconds)}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono">
+                        {formatSecondsHm(r.lateSeconds)}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono">
+                        {formatSecondsHm(r.overtimeSeconds)}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <StatusBadge value={r.attendanceStatus} />
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex flex-wrap gap-1">
+                          <StatusBadge value={r.calculationStatus} />
+                          <StatusBadge value={r.completeness} />
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </DataCard>
       )}
 
       {tab === "monthly" && (
-        <DataCard title="Recent 31-Day Summary">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
-            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200"><div className="text-slate-500">Worked Hours</div><div className="text-lg font-bold">{formatSecondsHm(totalWorkedSec)}</div></div>
-            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200"><div className="text-slate-500">Raw Overtime</div><div className="text-lg font-bold">{formatSecondsHm(totalOtSec)}</div></div>
-            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200"><div className="text-slate-500">Total Lateness</div><div className="text-lg font-bold">{formatSecondsHm(totalLateSec)}</div></div>
-            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200"><div className="text-slate-500">Confirmed Absences</div><div className="text-lg font-bold">{absentDays}</div></div>
-          </div>
-        </DataCard>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <StatCard
+            label={ta("workedHours")}
+            value={formatSecondsHm(totalWorkedSec)}
+            tone="emerald"
+          />
+          <StatCard
+            label={ta("overtime")}
+            value={formatSecondsHm(totalOtSec)}
+            tone="sky"
+          />
+          <StatCard
+            label={ta("lateness")}
+            value={formatSecondsHm(totalLateSec)}
+            tone="amber"
+          />
+          <StatCard
+            label={ts("ABSENT")}
+            value={absentDays}
+            tone={absentDays > 0 ? "rose" : "emerald"}
+          />
+        </div>
       )}
 
       {tab === "punches" && (
-        <DataCard title={`Immutable Raw Biometric Punches (${rawPunches.length})`}>
-          <table className="w-full text-xs">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="py-2 px-3 text-start">Occurred (UTC)</th>
-                <th className="py-2 px-3 text-start">Original Timestamp</th>
-                <th className="py-2 px-3 text-start">PIN</th>
-                <th className="py-2 px-3 text-start">Source</th>
-                <th className="py-2 px-3 text-start">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {rawPunches.map((p) => (
-                <tr key={p.id}>
-                  <td className="py-2 px-3 font-mono">{p.occurredAt.toISOString()}</td>
-                  <td className="py-2 px-3 font-mono">{p.originalTimestamp}</td>
-                  <td className="py-2 px-3 font-mono">{p.devicePin}</td>
-                  <td className="py-2 px-3"><StatusBadge value={p.sourceKind} /></td>
-                  <td className="py-2 px-3"><StatusBadge value={p.processingStatus} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <DataCard title={t("profileTabs.punches")}>
+          {rawPunches.length === 0 ? (
+            <EmptyState title={tc("noResultsTitle")} />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="py-2.5 px-3 text-start">{tc("time")}</th>
+                    <th className="py-2.5 px-3 text-start">
+                      {t("devicePin")}
+                    </th>
+                    <th className="py-2.5 px-3 text-start">{t("origin")}</th>
+                    <th className="py-2.5 px-3 text-start">{tc("status")}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {rawPunches.map((p) => (
+                    <tr key={p.id}>
+                      <td className="py-2.5 px-3 font-mono">
+                        {fmtDateTime(p.occurredAt)}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono font-semibold">
+                        {p.devicePin}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <StatusBadge value={p.sourceKind} />
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <StatusBadge value={p.processingStatus} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </DataCard>
       )}
 
       {tab === "sessions" && (
-        <DataCard title={`Derived Work & Break Sessions (${sessions.length})`}>
-          <table className="w-full text-xs">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="py-2 px-3 text-start">Business Date</th>
-                <th className="py-2 px-3 text-start">Kind</th>
-                <th className="py-2 px-3 text-start">Start</th>
-                <th className="py-2 px-3 text-start">End</th>
-                <th className="py-2 px-3 text-start">Duration</th>
-                <th className="py-2 px-3 text-start">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {sessions.map((s) => (
-                <tr key={s.id}>
-                  <td className="py-2 px-3 font-mono">{s.businessDate.toISOString().slice(0, 10)}</td>
-                  <td className="py-2 px-3">{s.kind}</td>
-                  <td className="py-2 px-3 font-mono">{s.startAt ? s.startAt.toISOString() : "—"}</td>
-                  <td className="py-2 px-3 font-mono">{s.endAt ? s.endAt.toISOString() : "—"}</td>
-                  <td className="py-2 px-3 font-mono">{formatSecondsHm(s.durationSeconds)}</td>
-                  <td className="py-2 px-3"><StatusBadge value={s.status} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <DataCard title={t("profileTabs.sessions")}>
+          {sessions.length === 0 ? (
+            <EmptyState title={tc("noResultsTitle")} />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="py-2.5 px-3 text-start">{tc("date")}</th>
+                    <th className="py-2.5 px-3 text-start">
+                      {tc("name")}
+                    </th>
+                    <th className="py-2.5 px-3 text-start">{tc("time")}</th>
+                    <th className="py-2.5 px-3 text-start">{ta("workedHours")}</th>
+                    <th className="py-2.5 px-3 text-start">{tc("status")}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sessions.map((s) => (
+                    <tr key={s.id}>
+                      <td className="py-2.5 px-3 font-mono">
+                        {s.businessDate.toISOString().slice(0, 10)}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <StatusBadge value={s.kind} />
+                      </td>
+                      <td className="py-2.5 px-3 font-mono">
+                        {fmtDateTime(s.startAt)} → {fmtDateTime(s.endAt)}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono">
+                        {formatSecondsHm(s.durationSeconds)}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <StatusBadge value={s.status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </DataCard>
       )}
 
       {tab === "leaves" && (
-        <DataCard title={`Employee Leaves (${leaves.length})`}>
-          <ul className="space-y-2 text-xs">
-            {leaves.map((l) => (
-              <li key={l.id} className="p-2.5 border border-slate-200 rounded-lg flex justify-between">
-                <span>{l.dateFrom.toISOString().slice(0, 10)} → {l.dateTo.toISOString().slice(0, 10)} ({l.reason ?? "Leave"})</span>
-                <StatusBadge value={l.status} />
-              </li>
-            ))}
-          </ul>
+        <DataCard title={t("profileTabs.leaves")}>
+          {leaves.length === 0 ? (
+            <EmptyState title={tc("noResultsTitle")} />
+          ) : (
+            <ul className="space-y-2 text-xs">
+              {leaves.map((l) => (
+                <li
+                  key={l.id}
+                  className="flex items-center justify-between rounded-lg border border-slate-200 px-3.5 py-2.5"
+                >
+                  <span>
+                    <strong className="font-mono">
+                      {l.dateFrom.toISOString().slice(0, 10)} →{" "}
+                      {l.dateTo.toISOString().slice(0, 10)}
+                    </strong>{" "}
+                    {l.reason ? `— ${l.reason}` : ""}
+                  </span>
+                  <StatusBadge value={l.status} />
+                </li>
+              ))}
+            </ul>
+          )}
         </DataCard>
       )}
 
       {tab === "exceptions" && (
-        <DataCard title={`Attendance Exceptions (${exceptions.length})`}>
-          <ul className="space-y-2 text-xs">
-            {exceptions.map((ex) => (
-              <li key={ex.id} className="p-2.5 border border-slate-200 rounded-lg flex justify-between gap-2">
-                <div>
-                  <div className="font-semibold">{ex.type} ({ex.businessDate ? ex.businessDate.toISOString().slice(0, 10) : "—"})</div>
-                  <div className="text-slate-600">{ex.explanation}</div>
-                </div>
-                <StatusBadge value={ex.status} />
-              </li>
-            ))}
-          </ul>
+        <DataCard title={t("profileTabs.exceptions")}>
+          {exceptions.length === 0 ? (
+            <EmptyState title={tc("noResultsTitle")} />
+          ) : (
+            <ul className="space-y-2 text-xs">
+              {exceptions.map((ex) => (
+                <li
+                  key={ex.id}
+                  className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 px-3.5 py-2.5"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <StatusBadge value={ex.type} />
+                      <span className="font-mono text-slate-500">
+                        {ex.businessDate
+                          ? ex.businessDate.toISOString().slice(0, 10)
+                          : "—"}
+                      </span>
+                    </div>
+                    <div className="text-slate-700">{ex.explanation}</div>
+                  </div>
+                  <StatusBadge value={ex.status} />
+                </li>
+              ))}
+            </ul>
+          )}
         </DataCard>
       )}
 
       {tab === "adjustments" && (
-        <DataCard title={`Manual Corrections & Adjustments (${adjustments.length})`}>
-          <ul className="space-y-2 text-xs">
-            {adjustments.map((ad) => (
-              <li key={ad.id} className="p-2.5 border border-slate-200 rounded-lg flex justify-between">
-                <span><strong>{ad.kind}</strong> on {ad.businessDate.toISOString().slice(0, 10)} — {ad.reason}</span>
-                <StatusBadge value={ad.status} />
-              </li>
-            ))}
-          </ul>
+        <DataCard title={t("profileTabs.adjustments")}>
+          {adjustments.length === 0 ? (
+            <EmptyState title={tc("noResultsTitle")} />
+          ) : (
+            <ul className="space-y-2 text-xs">
+              {adjustments.map((ad) => (
+                <li
+                  key={ad.id}
+                  className="flex items-center justify-between rounded-lg border border-slate-200 px-3.5 py-2.5"
+                >
+                  <span>
+                    <StatusBadge value={ad.kind} />{" "}
+                    <span className="ms-2 font-mono">
+                      {ad.businessDate.toISOString().slice(0, 10)}
+                    </span>{" "}
+                    — {ad.reason}
+                  </span>
+                  <StatusBadge value={ad.status} />
+                </li>
+              ))}
+            </ul>
+          )}
         </DataCard>
       )}
 
       {tab === "audit" && (
-        <DataCard title={`Immutable Audit History (${audits.length})`}>
-          <ul className="space-y-2 text-xs">
-            {audits.map((au) => (
-              <li key={au.id} className="p-2 border border-slate-200 rounded flex justify-between font-mono">
-                <span>{au.createdAt.toISOString()} · {au.action}</span>
-                <span className="text-slate-400">{au.hash.slice(0, 12)}…</span>
-              </li>
-            ))}
-          </ul>
+        <DataCard title={t("profileTabs.audit")}>
+          {audits.length === 0 ? (
+            <EmptyState title={tc("noResultsTitle")} />
+          ) : (
+            <ul className="space-y-2 text-xs">
+              {audits.map((au) => (
+                <li
+                  key={au.id}
+                  className="flex items-center justify-between rounded-lg border border-slate-200 px-3.5 py-2.5"
+                >
+                  <span className="font-medium text-slate-900">
+                    {au.action}
+                  </span>
+                  <span className="font-mono text-slate-500">
+                    {fmtDateTime(au.createdAt)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </DataCard>
       )}
     </div>

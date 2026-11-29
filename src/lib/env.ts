@@ -1,5 +1,11 @@
 import { z } from "zod";
 
+try {
+  process.loadEnvFile?.(".env");
+} catch {
+  // .env is optional when environment variables are injected by runtime
+}
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   APP_NAME: z.string().default("Waly Al Ahd Workforce"),

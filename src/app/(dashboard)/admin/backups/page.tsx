@@ -1,232 +1,363 @@
 "use client";
 
-import { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useTranslations } from "next-intl";
 import {
   PageHeader,
   DataCard,
+  Button,
   StatusBadge,
-  ActionButton,
+  Tabs,
+  FormField,
+  Select,
+  Switch,
+  Skeleton,
 } from "@/components/ui/enterprise";
+import { Modal, ConfirmDialog } from "@/components/ui/overlays";
+import { DataTable } from "@/components/ui/data-table";
+import { useToast } from "@/components/ui/toast";
+import { useEnumTranslator } from "@/i18n/enums";
 
-export default function BackupsAndRetentionPage() {
-  const qc = useQueryClient();
-  const [backupKind, setBackupKind] = useState<"FULL" | "SCHEMA" | "DATA">("FULL");
-  const [encryptBackup, setEncryptBackup] = useState(true);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+function BackupAndRestoreWorkspace() {
+  const t = useTranslations("audit");
+  const tc = useTranslations("common");
+  const { formatDateTime } = useEnumTranslator();
+  const { toast } = useToast();
+  const router = useRouter();
+  const searchParams = useSearchParams();
 
-  const { data } = useQuery({
-    queryKey: ["admin-backups"],
-    queryFn: async () => {
-      const res = await fetch("/api/v1/admin/operations?view=backups");
-      const json = await res.json();
-      return json.data;
-    },
-  });
+  const activeTab = searchParams.get("tab") ?? "backups";
+  const setTab = (next: string) => {
+    const p = new URLSearchParams(searchParams.toString());
+    p.set("tab", next);
+    router.replace(`/admin/backups?${p.toString()}`, { scroll: false });
+  };
 
-  const mut = useMutation({
-    mutationFn: async (payload: Record<string, unknown>) => {
-      setStatusMessage(null);
+  const [loading, setLoading] = useState(true);
+  const [backups, setBackups] = useState<Array<Record<string, unknown>>>([]);
+  const [retentionPolicies, setRetentionPolicies] = useState<
+    Array<Record<string, unknown>>
+  >([]);
+
+  const [backupModal, setBackupModal] = useState<{
+    kind: "FULL" | "SCHEMA" | "DATA";
+    encrypt: boolean;
+  } | null>(null);
+  const [confirmRetentionRun, setConfirmRetentionRun] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const res = await fetch("/api/v1/admin/operations?view=backups").then(
+        (r) => r.json(),
+      );
+      if (res.ok) {
+        setBackups(res.data.backups ?? []);
+        setRetentionPolicies(res.data.retentionPolicies ?? []);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  async function submitCreateBackup(e: FormEvent) {
+    e.preventDefault();
+    if (!backupModal) return;
+    setSubmitting(true);
+    try {
       const res = await fetch("/api/v1/admin/operations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const json = await res.json();
-      if (!json.ok) throw new Error(json.error?.message ?? "Operation failed");
-      return json.data;
-    },
-    onSuccess: (res) => {
-      qc.invalidateQueries({ queryKey: ["admin-backups"] });
-      setStatusMessage(JSON.stringify(res));
-    },
-  });
+        body: JSON.stringify({
+          action: "create_backup",
+          kind: backupModal.kind,
+          encrypt: backupModal.encrypt,
+        }),
+      }).then((r) => r.json());
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
+      }
+      toast("success", tc("operationSucceeded"));
+      setBackupModal(null);
+      await loadAll();
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <PageHeader
-        title="Database Backups, Verification & Data Retention"
-        subtitle="PostgreSQL pg_dump backups with SHA-256 checksum & AES-256-GCM encryption, plus authorized retention purges (§16 / §33.67)"
+        title={t("backupsTitle")}
+        subtitle={t("backupsSubtitle")}
         actions={
-          <ActionButton
-            variant="secondary"
-            disabled={mut.isPending}
-            onClick={() => mut.mutate({ action: "run_retention" })}
-          >
-            Execute Enabled Retention Policies
-          </ActionButton>
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => setConfirmRetentionRun(true)}
+            >
+              {t("runRetention")}
+            </Button>
+            <Button
+              onClick={() => setBackupModal({ kind: "FULL", encrypt: true })}
+            >
+              {t("createBackup")}
+            </Button>
+          </>
         }
       />
 
-      {statusMessage && (
-        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-mono text-emerald-900 break-all">
-          {statusMessage}
-        </div>
-      )}
+      <Tabs
+        value={activeTab}
+        onChange={setTab}
+        items={[
+          {
+            key: "backups",
+            label: t("backupTabs.backups"),
+            badge: backups.length,
+          },
+          {
+            key: "retention",
+            label: t("backupTabs.retention"),
+            badge: retentionPolicies.length,
+          },
+        ]}
+      />
 
-      <DataCard title="Create PostgreSQL Backup (pg_dump)">
-        <div className="flex flex-wrap items-end gap-3 text-xs">
-          <label>
-            Backup Scope
-            <select
-              value={backupKind}
-              onChange={(e) =>
-                setBackupKind(e.target.value as "FULL" | "SCHEMA" | "DATA")
-              }
-              className="block mt-1 px-3 py-1.5 border border-slate-300 rounded-lg bg-white"
-            >
-              <option value="FULL">FULL (Schema + Data)</option>
-              <option value="SCHEMA">SCHEMA Only</option>
-              <option value="DATA">DATA Only</option>
-            </select>
-          </label>
-          <label className="flex items-center gap-1.5 pb-2">
-            <input
-              type="checkbox"
-              checked={encryptBackup}
-              onChange={(e) => setEncryptBackup(e.target.checked)}
-            />
-            Encrypt at rest (AES-256-GCM)
-          </label>
-          <ActionButton
-            variant="primary"
-            disabled={mut.isPending}
-            onClick={() =>
-              mut.mutate({
-                action: "create_backup",
-                kind: backupKind,
-                encrypt: encryptBackup,
-              })
-            }
-          >
-            {mut.isPending ? "Running pg_dump..." : "Create Backup Now"}
-          </ActionButton>
-        </div>
-      </DataCard>
-
-      <DataCard title="Backup History & SHA-256 Integrity Verification">
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 text-slate-500">
-                <th className="py-2 text-start">Started</th>
-                <th className="py-2 text-start">Kind</th>
-                <th className="py-2 text-start">Status</th>
-                <th className="py-2 text-start">Size</th>
-                <th className="py-2 text-start">Encrypted</th>
-                <th className="py-2 text-start">SHA-256 Checksum</th>
-                <th className="py-2 text-end">Verify</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {(data?.backups ?? []).map(
-                (b: {
-                  id: string;
-                  startedAt: string;
-                  kind: string;
-                  status: string;
-                  fileSize: string | null;
-                  encrypted: boolean;
-                  checksum: string | null;
-                }) => (
-                  <tr key={b.id}>
-                    <td className="py-1.5 tabular-nums">
-                      {new Date(b.startedAt).toLocaleString()}
-                    </td>
-                    <td className="py-1.5 font-semibold">{b.kind}</td>
-                    <td className="py-1.5">
-                      <StatusBadge value={b.status} />
-                    </td>
-                    <td className="py-1.5 tabular-nums">
-                      {b.fileSize ? `${(Number(b.fileSize) / 1024).toFixed(1)} KB` : "—"}
-                    </td>
-                    <td className="py-1.5">{b.encrypted ? "AES-256-GCM" : "Plain SQL"}</td>
-                    <td className="py-1.5 font-mono text-[11px] text-slate-500">
-                      {b.checksum ? `${b.checksum.slice(0, 16)}…` : "—"}
-                    </td>
-                    <td className="py-1.5 text-end">
-                      <ActionButton
-                        variant="secondary"
-                        disabled={b.status !== "SUCCEEDED"}
-                        onClick={() =>
-                          mut.mutate({
+      {loading ? (
+        <Skeleton className="h-72 w-full" />
+      ) : activeTab === "backups" ? (
+        <DataCard title={t("backupTabs.backups")}>
+          <DataTable
+            data={backups}
+            rowKey={(b) => String(b.id)}
+            columns={[
+              {
+                key: "started",
+                header: tc("createdAt"),
+                render: (b) => (
+                  <span className="font-mono text-xs">
+                    {formatDateTime(String(b.startedAt))}
+                  </span>
+                ),
+              },
+              {
+                key: "kind",
+                header: tc("name"),
+                render: (b) => (
+                  <span className="font-mono font-bold">{String(b.kind)}</span>
+                ),
+              },
+              {
+                key: "enc",
+                header: t("encryptBackup"),
+                render: (b) => (b.encrypted ? "AES-256-GCM" : "SQL"),
+              },
+              {
+                key: "checksum",
+                header: t("hashDigest"),
+                render: (b) => (
+                  <span className="font-mono text-xs text-slate-500">
+                    {b.checksum ? `${String(b.checksum).slice(0, 14)}…` : "—"}
+                  </span>
+                ),
+              },
+              {
+                key: "status",
+                header: tc("status"),
+                render: (b) => <StatusBadge value={String(b.status)} />,
+              },
+              {
+                key: "actions",
+                header: tc("actions"),
+                align: "end",
+                render: (b) =>
+                  b.status === "SUCCEEDED" ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={async () => {
+                        const res = await fetch("/api/v1/admin/operations", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
                             action: "verify_or_restore_backup",
                             backupId: b.id,
                             mode: "VERIFY_ONLY",
-                          })
+                          }),
+                        }).then((r) => r.json());
+                        if (res.ok) {
+                          toast("success", tc("operationSucceeded"));
+                        } else {
+                          toast(
+                            "error",
+                            res.error?.message ?? tc("operationFailed"),
+                          );
                         }
-                      >
-                        Verify Checksum & Header
-                      </ActionButton>
-                    </td>
-                  </tr>
+                      }}
+                    >
+                      {t("verifyChecksum")}
+                    </Button>
+                  ) : null,
+              },
+            ]}
+          />
+        </DataCard>
+      ) : (
+        <DataCard title={t("backupTabs.retention")}>
+          <DataTable
+            data={retentionPolicies}
+            rowKey={(p) => String(p.id)}
+            columns={[
+              {
+                key: "dataset",
+                header: tc("code"),
+                render: (p) => (
+                  <span className="font-mono font-bold">
+                    {String(p.dataset)}
+                  </span>
                 ),
-              )}
-            </tbody>
-          </table>
-        </div>
-      </DataCard>
+              },
+              {
+                key: "days",
+                header: t("retainDays"),
+                render: (p) => (
+                  <span className="font-mono">{String(p.retainDays)}</span>
+                ),
+              },
+              {
+                key: "status",
+                header: tc("status"),
+                render: (p) => (
+                  <StatusBadge value={p.enabled ? "ACTIVE" : "DISABLED"} />
+                ),
+              },
+              {
+                key: "actions",
+                header: tc("actions"),
+                align: "end",
+                render: (p) => (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={async () => {
+                      await fetch("/api/v1/admin/operations", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          action: "update_retention",
+                          dataset: p.dataset,
+                          retainDays: p.retainDays,
+                          enabled: !p.enabled,
+                        }),
+                      });
+                      toast("success", tc("operationSucceeded"));
+                      await loadAll();
+                    }}
+                  >
+                    {p.enabled ? tc("deactivate") : tc("activate")}
+                  </Button>
+                ),
+              },
+            ]}
+          />
+        </DataCard>
+      )}
 
-      <DataCard
-        title="Data Retention Policies"
-        subtitle="Trigger-protected datasets (RAW_EVENTS, AUDIT_LOGS) remain immutable unless explicitly enabled here"
+      {/* Create Backup Modal */}
+      <Modal
+        open={Boolean(backupModal)}
+        onClose={() => setBackupModal(null)}
+        title={t("createBackup")}
+        size="sm"
+        loading={submitting}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              disabled={submitting}
+              onClick={() => setBackupModal(null)}
+            >
+              {tc("cancel")}
+            </Button>
+            <Button type="submit" form="backup-form" loading={submitting}>
+              {tc("confirm")}
+            </Button>
+          </>
+        }
       >
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 text-slate-500">
-                <th className="py-2 text-start">Dataset</th>
-                <th className="py-2 text-start">Retain Days</th>
-                <th className="py-2 text-start">Enabled</th>
-                <th className="py-2 text-start">Last Run</th>
-                <th className="py-2 text-start">Last Purged</th>
-                <th className="py-2 text-end">Toggle</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {(data?.retentionPolicies ?? []).map(
-                (p: {
-                  id: string;
-                  dataset: string;
-                  retainDays: number;
-                  enabled: boolean;
-                  lastRunAt: string | null;
-                  lastPurged: number | null;
-                }) => (
-                  <tr key={p.id}>
-                    <td className="py-2 font-mono font-semibold">{p.dataset}</td>
-                    <td className="py-2 tabular-nums">{p.retainDays} days</td>
-                    <td className="py-2">
-                      <StatusBadge value={p.enabled ? "ACTIVE" : "DISABLED"} />
-                    </td>
-                    <td className="py-2">
-                      {p.lastRunAt
-                        ? new Date(p.lastRunAt).toLocaleString()
-                        : "Never"}
-                    </td>
-                    <td className="py-2 tabular-nums">{p.lastPurged ?? 0}</td>
-                    <td className="py-2 text-end">
-                      <ActionButton
-                        variant="secondary"
-                        onClick={() =>
-                          mut.mutate({
-                            action: "update_retention",
-                            dataset: p.dataset,
-                            retainDays: p.retainDays,
-                            enabled: !p.enabled,
-                          })
-                        }
-                      >
-                        {p.enabled ? "Disable" : "Enable"}
-                      </ActionButton>
-                    </td>
-                  </tr>
-                ),
-              )}
-            </tbody>
-          </table>
-        </div>
-      </DataCard>
+        {backupModal && (
+          <form
+            id="backup-form"
+            onSubmit={submitCreateBackup}
+            className="space-y-4"
+          >
+            <FormField label={tc("name")}>
+              <Select
+                value={backupModal.kind}
+                onChange={(e) =>
+                  setBackupModal({
+                    ...backupModal,
+                    kind: e.target.value as "FULL",
+                  })
+                }
+              >
+                <option value="FULL">FULL</option>
+                <option value="SCHEMA">SCHEMA</option>
+                <option value="DATA">DATA</option>
+              </Select>
+            </FormField>
+            <Switch
+              checked={backupModal.encrypt}
+              onChange={(next) =>
+                setBackupModal({ ...backupModal, encrypt: next })
+              }
+              label={t("encryptBackup")}
+            />
+          </form>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={confirmRetentionRun}
+        onClose={() => setConfirmRetentionRun(false)}
+        title={t("runRetention")}
+        description=""
+        confirmLabel={tc("confirm")}
+        tone="warning"
+        loading={submitting}
+        onConfirm={async () => {
+          setSubmitting(true);
+          try {
+            const res = await fetch("/api/v1/admin/operations", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "run_retention" }),
+            }).then((r) => r.json());
+            if (res.ok) {
+              toast("success", tc("operationSucceeded"));
+              setConfirmRetentionRun(false);
+              await loadAll();
+            }
+          } finally {
+            setSubmitting(false);
+          }
+        }}
+      />
     </div>
+  );
+}
+
+export default function BackupsAndRetentionPage() {
+  return (
+    <Suspense fallback={<Skeleton className="h-72 w-full" />}>
+      <BackupAndRestoreWorkspace />
+    </Suspense>
   );
 }

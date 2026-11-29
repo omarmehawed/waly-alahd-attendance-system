@@ -13,10 +13,13 @@ export const GET = apiHandler(
   {
     routePattern: "GET /api/v1/imports",
     permission: "sources:view",
+    querySchema: z.object({
+      batchId: z.string().uuid().optional(),
+    }),
   },
-  async () => {
+  async ({ query }) => {
     const prisma = getPrisma();
-    const [batches, templates, failedEvents, quarantinedCount] =
+    const [batches, templates, failedEvents, quarantinedCount, batchRows] =
       await Promise.all([
         prisma.importBatch.findMany({
           orderBy: { createdAt: "desc" },
@@ -30,8 +33,15 @@ export const GET = apiHandler(
         prisma.rawPunchEvent.count({
           where: { processingStatus: "QUARANTINED" },
         }),
+        query.batchId
+          ? prisma.importBatchRow.findMany({
+              where: { batchId: query.batchId },
+              orderBy: { rowNumber: "asc" },
+              take: 250,
+            })
+          : Promise.resolve([]),
       ]);
-    return { batches, templates, failedEvents, quarantinedCount };
+    return { batches, templates, failedEvents, quarantinedCount, batchRows };
   },
 );
 

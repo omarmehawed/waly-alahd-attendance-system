@@ -18,7 +18,7 @@ export default async function DashboardLayout({
   const locale = await getLocale();
   const prisma = getPrisma();
 
-  // Filter navigation strictly by actor's RBAC permissions (§06)
+  // Filter navigation strictly by actor's RBAC permissions
   const navGroups = SIDEBAR_NAVIGATION.map((g) => ({
     ...g,
     items: g.items.filter((item) => hasPermission(actor, item.permission)),
@@ -57,14 +57,16 @@ export default async function DashboardLayout({
           ? locale === "ar"
             ? org.nameAr
             : org.nameEn
-          : "Waly Al Ahd Hospital",
+          : locale === "ar"
+            ? "مستشفى ولي العهد"
+            : "Waly Al Ahd Hospital",
         branches: (org?.branches ?? []).map((b) => ({
           id: b.id,
           code: b.code,
           name: locale === "ar" ? b.nameAr : b.nameEn,
         })),
         activeSourceMode: activeSource?.mode ?? "DISABLED",
-        activeProfile: activeProf?.name ?? "Resource Saver",
+        activeProfile: activeProf?.kind ?? "RESOURCE_SAVER",
         unresolvedExceptions: openExcCount,
         pendingApprovals: pendingAppCount,
         unreadNotifications: unreadNotif,

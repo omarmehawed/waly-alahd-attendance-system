@@ -1,2 +1,5 @@
-import CorrectionsAndApprovalsPage from "@/app/(dashboard)/attendance/corrections/page";
-export default CorrectionsAndApprovalsPage;
+import { redirect } from "next/navigation";
+
+export default function ApprovalsRedirectPage() {
+  redirect("/processing/exceptions?tab=pendingApprovals");
+}

@@ -1,5 +1,11 @@
 import { defineConfig } from "prisma/config";
 
+try {
+  process.loadEnvFile?.(".env");
+} catch {
+  // .env is optional when environment variables are injected directly
+}
+
 export default defineConfig({
   schema: "prisma/schema.prisma",
   migrations: {
