@@ -544,6 +544,11 @@ export const CanonicalAttendanceResultSchema = z.object({
   resultKey: z.string(), // rosterAssignmentId or "DAY"
   rosterAssignmentId: z.string().nullable(),
   shiftCode: z.string().nullable(),
+  effectiveDailyMode: z
+    .enum(["SCHEDULED_SHIFT", "FLEXIBLE", "DAY_OFF", "APPROVED_LEAVE"])
+    .default("FLEXIBLE"),
+  latenessApplicable: z.boolean().default(false),
+  earlyDepartureApplicable: z.boolean().default(false),
   scheduledStartUtc: z.string().datetime({ offset: true }).nullable(),
   scheduledEndUtc: z.string().datetime({ offset: true }).nullable(),
   actualFirstInUtc: z.string().datetime({ offset: true }).nullable(),

@@ -272,7 +272,7 @@ describe("Canonical Attendance Engine — Mandatory Enterprise Scenarios (§32 &
           devicesById: { din: dIn },
           rawEvents: [makePunch("1", "din", "2026-11-10 08:00:00")],
         },
-        { missingCheckOutHandling: "ESTIMATE_FROM_SCHEDULE" },
+        { attendanceType: "FIXED", missingCheckOutHandling: "ESTIMATE_FROM_SCHEDULE" },
       ),
     );
     expect(estimated.results[0]!.workedSeconds).toBe(28_800);
@@ -443,6 +443,7 @@ describe("Canonical Attendance Engine — Mandatory Enterprise Scenarios (§32 &
           lockedDates: ["2026-11-10"],
         },
         {
+          attendanceType: "FIXED",
           breaks: { mode: "AUTO_DEDUCT", paid: false, durationSeconds: 1800, minSessionSecondsForAutoBreak: 18_000 },
           overtime: { enabled: true, allowAfterShift: true, requiresApproval: true, minOvertimeSeconds: 900, maxDailyOvertimeSeconds: 28_800 },
         },
@@ -454,24 +455,27 @@ describe("Canonical Attendance Engine — Mandatory Enterprise Scenarios (§32 &
     expect(otRes.exceptions.some((e) => e.type === "LEAVE_AND_ATTENDANCE_CONFLICT")).toBe(true);
     expect(otRes.exceptions.some((e) => e.type === "LOCKED_PERIOD_IMPACT")).toBe(true);
 
-    // §23.1 Zero punches: RECEIVED coverage -> PENDING_DATA; VERIFIED_COMPLETE coverage -> ABSENT!
+    // §23.1 Zero punches on scheduled fixed day: RECEIVED coverage -> PENDING_DATA; VERIFIED_COMPLETE coverage -> ABSENT!
     const receivedOnly = evaluateAttendanceWindow(
-      baseInput({
-        coverageWindows: [
-          {
-            deviceId: null,
-            branchId: "br-1",
-            sourceKind: "MANUAL_FILE_IMPORT",
-            rangeStartUtc: "2026-11-09T00:00:00.000Z",
-            rangeEndUtc: "2026-11-15T00:00:00.000Z",
-            completeness: "RECEIVED",
-          },
-        ],
-      }),
+      baseInput(
+        {
+          coverageWindows: [
+            {
+              deviceId: null,
+              branchId: "br-1",
+              sourceKind: "MANUAL_FILE_IMPORT",
+              rangeStartUtc: "2026-11-09T00:00:00.000Z",
+              rangeEndUtc: "2026-11-15T00:00:00.000Z",
+              completeness: "RECEIVED",
+            },
+          ],
+        },
+        { attendanceType: "FIXED" },
+      ),
     );
     expect(receivedOnly.results[0]!.attendanceStatus).toBe("PENDING_DATA");
 
-    const verifiedComplete = evaluateAttendanceWindow(baseInput({}));
+    const verifiedComplete = evaluateAttendanceWindow(baseInput({}, { attendanceType: "FIXED" }));
     expect(verifiedComplete.results[0]!.attendanceStatus).toBe("ABSENT");
   });
 });

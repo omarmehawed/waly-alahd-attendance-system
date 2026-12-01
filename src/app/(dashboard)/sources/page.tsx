@@ -9,7 +9,18 @@ import {
   type FormEvent,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
+import {
+  Undo2,
+  Redo2,
+  ArrowLeftRight,
+  Copy,
+  FolderOpen,
+  Settings2,
+  History,
+  FileCheck2,
+} from "lucide-react";
 import {
   PageHeader,
   DataCard,
@@ -21,6 +32,7 @@ import {
   Input,
   Skeleton,
 } from "@/components/ui/enterprise";
+import { Modal } from "@/components/ui/overlays";
 import { DataTable } from "@/components/ui/data-table";
 import { DataCoveragePanel } from "@/components/domain/data-coverage-panel";
 import { useToast } from "@/components/ui/toast";
@@ -157,9 +169,37 @@ function AttendanceImportAndSyncWorkspace() {
     batchesCompleted: number;
   } | null>(null);
 
-  // Batch reversal state
+  // Batch reversal, Git-style Revert/Reapply, Active Drafts & Paginated History state
   const [reversingBatchId, setReversingBatchId] = useState<string | null>(null);
   const [reverseReason, setReverseReason] = useState("");
+  const [allDevices, setAllDevices] = useState<Array<ConfiguredDeviceSlot & { isActive: boolean; status: string; manualImportEnabled: boolean }>>([]);
+  const [showDeviceManager, setShowDeviceManager] = useState(false);
+  const [activeDrafts, setActiveDrafts] = useState<Array<{ id: string; title: string | null; status: string; updatedAt: string; employeeDecisions: Record<string, { status: string }> }>>([]);
+  const [deviceDates, setDeviceDates] = useState<Record<string, { startDate: string; endDate: string }>>({});
+  const [creatingDraft, setCreatingDraft] = useState(false);
+
+  // Paginated Git-style History state
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyTotalPages, setHistoryTotalPages] = useState(1);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyStatus, setHistoryStatus] = useState("ALL");
+  const [historyDeviceId, setHistoryDeviceId] = useState("");
+  const [historyDateFrom, setHistoryDateFrom] = useState("");
+  const [historyDateTo, setHistoryDateTo] = useState("");
+  const [operationLogs, setOperationLogs] = useState<Array<Record<string, unknown>>>([]);
+  const [showTimeline, setShowTimeline] = useState(false);
+
+  // Revert / Reapply Impact Preview Modal
+  const [opModal, setOpModal] = useState<{
+    operation: "REVERT" | "REAPPLY";
+    batchId?: string;
+    sessionId?: string;
+    fileName?: string;
+  } | null>(null);
+  const [opImpact, setOpImpact] = useState<Record<string, unknown> | null>(null);
+  const [opReason, setOpReason] = useState("");
+  const [opLoading, setOpLoading] = useState(false);
 
   // Optional Automatic Sync (ZKBio Time + Windows Local Agent) state
   const [baseUrl, setBaseUrl] = useState("");
@@ -175,10 +215,19 @@ function AttendanceImportAndSyncWorkspace() {
 
   const loadAll = useCallback(async () => {
     try {
+      const impQs = new URLSearchParams({
+        page: String(historyPage),
+        pageSize: "20",
+        ...(historySearch.trim() ? { search: historySearch.trim() } : {}),
+        ...(historyStatus !== "ALL" ? { status: historyStatus } : {}),
+        ...(historyDeviceId ? { deviceId: historyDeviceId } : {}),
+        ...(historyDateFrom ? { dateFrom: historyDateFrom } : {}),
+        ...(historyDateTo ? { dateTo: historyDateTo } : {}),
+      });
       const [o, s, imp] = await Promise.all([
         fetch("/api/v1/organizations").then((r) => r.json()),
         fetch("/api/v1/sources").then((r) => r.json()),
-        fetch("/api/v1/imports").then((r) => r.json()),
+        fetch(`/api/v1/imports?${impQs.toString()}`).then((r) => r.json()),
       ]);
       if (o.ok && o.data?.id) setOrgId(o.data.id);
       if (s.ok) {
@@ -189,12 +238,199 @@ function AttendanceImportAndSyncWorkspace() {
       }
       if (imp.ok) {
         setDevices(imp.data.devices ?? []);
+        setAllDevices(imp.data.allDevices ?? []);
         setBatches(imp.data.batches ?? []);
+        setActiveDrafts(imp.data.activeDrafts ?? []);
+        setHistoryTotal(imp.data.history?.total ?? 0);
+        setHistoryTotalPages(imp.data.history?.totalPages ?? 1);
+        setOperationLogs(imp.data.history?.operationLogs ?? []);
       }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [historyPage, historySearch, historyStatus, historyDeviceId, historyDateFrom, historyDateTo]);
+
+  function getDeviceRange(deviceId: string) {
+    return deviceDates[deviceId] ?? { startDate: periodStartDate, endDate: periodEndDate };
+  }
+
+  function setDeviceRange(deviceId: string, patch: Partial<{ startDate: string; endDate: string }>) {
+    setDeviceDates((prev) => {
+      const cur = prev[deviceId] ?? { startDate: periodStartDate, endDate: periodEndDate };
+      return { ...prev, [deviceId]: { ...cur, ...patch } };
+    });
+  }
+
+  function copyDatesToAllDevices(sourceRange: { startDate: string; endDate: string }) {
+    setPeriodStartDate(sourceRange.startDate);
+    setPeriodEndDate(sourceRange.endDate);
+    setDeviceDates(() => {
+      const next: Record<string, { startDate: string; endDate: string }> = {};
+      for (const d of devices) {
+        next[d.id] = { ...sourceRange };
+      }
+      return next;
+    });
+    toast("success", isAr ? "تم نسخ نطاق التاريخ لجميع الأجهزة" : "Date range copied to all devices");
+  }
+
+  function swapEntranceExitFiles() {
+    const entryDev = devices.find((d) => d.mode === "CHECK_IN_ONLY" || d.mode === "DEPARTMENT_ENTRY");
+    const exitDev = devices.find((d) => d.mode === "CHECK_OUT_ONLY" || d.mode === "DEPARTMENT_EXIT");
+    if (!entryDev || !exitDev) return;
+    setAnalysis(null);
+    setSelectedFiles((prev) => {
+      const next = { ...prev };
+      const inFile = prev[entryDev.id];
+      const outFile = prev[exitDev.id];
+      if (outFile) next[entryDev.id] = outFile;
+      else delete next[entryDev.id];
+      if (inFile) next[exitDev.id] = inFile;
+      else delete next[exitDev.id];
+      return next;
+    });
+    toast("success", isAr ? "تم تبديل ملف الحضور بملف الانصراف بنجاح" : "Swapped Entrance and Exit files");
+  }
+
+  async function handleAnalyzeAndOpenReview() {
+    const entries = Object.entries(selectedFiles);
+    if (!orgId || entries.length === 0) {
+      toast(
+        "error",
+        isAr
+          ? "يرجى اختيار ملف واحد على الأقل قبل فتح شاشة المراجعة"
+          : "Please choose at least one device file before opening review",
+      );
+      return;
+    }
+    setCreatingDraft(true);
+    try {
+      const filesPayload = entries.map(([deviceId, item]) => {
+        const range = getDeviceRange(deviceId);
+        return {
+          deviceId,
+          fileName: item.fileName,
+          contentBase64: item.contentBase64,
+          startDate: range.startDate,
+          endDate: range.endDate,
+          format: "AUTO" as const,
+        };
+      });
+      const res = await fetch("/api/v1/imports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "CREATE_DRAFT",
+          data: {
+            organizationId: orgId,
+            timezone: "Africa/Cairo",
+            files: filesPayload,
+          },
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error?.message ?? "Failed to create import review draft");
+      toast(
+        "success",
+        isAr
+          ? "تم تحليل الملفات وإنشاء مسودة مراجعة معزولة — جاري الفتح..."
+          : "Files analyzed into isolated review draft — opening Import Review...",
+      );
+      router.push(`/sources/imports/${json.data.draftId}/review`);
+    } catch (err) {
+      toast("error", err instanceof Error ? err.message : "Error creating import draft");
+    } finally {
+      setCreatingDraft(false);
+    }
+  }
+
+  async function openOperationModal(
+    operation: "REVERT" | "REAPPLY",
+    target: { batchId?: string; sessionId?: string; fileName?: string },
+  ) {
+    setOpModal({ operation, ...target });
+    setOpImpact(null);
+    setOpReason("");
+    setOpLoading(true);
+    try {
+      const res = await fetch("/api/v1/imports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "PREVIEW_IMPACT",
+          operation,
+          batchId: target.batchId,
+          sessionId: target.sessionId,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error?.message ?? "Failed to preview impact");
+      setOpImpact(json.data);
+    } catch (err) {
+      toast("error", err instanceof Error ? err.message : "Preview impact failed");
+    } finally {
+      setOpLoading(false);
+    }
+  }
+
+  async function executeGitOperation() {
+    if (!opModal || opReason.trim().length < 3) return;
+    setOpLoading(true);
+    try {
+      const op =
+        opModal.operation === "REVERT"
+          ? opModal.sessionId && !opModal.batchId
+            ? "REVERT_SESSION"
+            : "REVERSE"
+          : opModal.sessionId && !opModal.batchId
+            ? "REAPPLY_SESSION"
+            : "REAPPLY";
+      const res = await fetch("/api/v1/imports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op,
+          ...(opModal.batchId ? { batchId: opModal.batchId } : {}),
+          ...(opModal.sessionId && !opModal.batchId ? { sessionId: opModal.sessionId } : {}),
+          reason: opReason.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error?.message ?? "Operation failed");
+      toast(
+        "success",
+        opModal.operation === "REVERT"
+          ? isAr
+            ? "تم التراجع عن الاستيراد وإعادة حساب الحضور بنجاح"
+            : "Import reverted and affected attendance recalculated"
+          : isAr
+            ? "تمت إعادة تطبيق الاستيراد وإعادة حساب الحضور بنجاح"
+            : "Import reapplied and affected attendance recalculated",
+      );
+      setOpModal(null);
+      await loadAll();
+    } catch (err) {
+      toast("error", err instanceof Error ? err.message : "Operation failed");
+    } finally {
+      setOpLoading(false);
+    }
+  }
+
+  async function handleToggleDeviceImport(deviceId: string, patch: { manualImportEnabled?: boolean; archive?: boolean }) {
+    try {
+      const res = await fetch("/api/v1/imports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "TOGGLE_DEVICE_IMPORT", deviceId, ...patch }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error?.message ?? "Failed to update device");
+      toast("success", isAr ? "تم تحديث إعدادات الجهاز مع حفظ جميع سجلاته التاريخية" : "Device import settings updated (historical records preserved)");
+      await loadAll();
+    } catch (err) {
+      toast("error", err instanceof Error ? err.message : "Update failed");
+    }
+  }
 
   useEffect(() => {
     void loadAll();
@@ -559,6 +795,44 @@ function AttendanceImportAndSyncWorkspace() {
             )}
           </div>
 
+          {/* Active Saved Import Review Drafts Banner */}
+          {activeDrafts.length > 0 && (
+            <DataCard
+              title={isAr ? "مسودات مراجعة استيراد محفوظة (قيد المراجعة)" : "Saved Import Review Drafts"}
+              subtitle={
+                isAr
+                  ? "مسودات معزولة لم يتم ترحيلها بعد إلى سجل الحضور الفعلي"
+                  : "Isolated drafts pending employee-by-employee review before committing"
+              }
+            >
+              <div className="space-y-2">
+                {activeDrafts.map((d) => {
+                  const decs = Object.values(d.employeeDecisions ?? {});
+                  const doneCount = decs.filter((x) => x.status === "ACCEPTED" || x.status === "REJECTED").length;
+                  return (
+                    <div
+                      key={d.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/40 px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-semibold text-slate-900">{d.title ?? d.id.slice(0, 8)}</span>
+                        <span className="ms-2 text-slate-500">
+                          ({doneCount}/{decs.length} {isAr ? "موظفين تمت مراجعتهم" : "employees reviewed"})
+                        </span>
+                      </div>
+                      <Link href={`/sources/imports/${d.id}/review`}>
+                        <Button size="sm">
+                          <FolderOpen className="w-3.5 h-3.5 me-1" />
+                          {isAr ? "متابعة المراجعة" : "Resume Review"}
+                        </Button>
+                      </Link>
+                    </div>
+                  );
+                })}
+              </div>
+            </DataCard>
+          )}
+
           {/* Step 1 & 2: Period + Configured Device Upload Slots */}
           <DataCard
             title={
@@ -566,11 +840,89 @@ function AttendanceImportAndSyncWorkspace() {
                 ? "رفع وتحليل ملفات أجهزة البصمة"
                 : "Upload & Analyze Biometric Device Files"
             }
+            actions={
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={swapEntranceExitFiles}
+                  disabled={selectedCount === 0}
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 me-1" />
+                  {isAr ? "تبديل ملف الحضور والانصراف" : "Swap Entrance / Exit Files"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setShowDeviceManager((v) => !v)}
+                >
+                  <Settings2 className="w-3.5 h-3.5 me-1" />
+                  {isAr ? "إدارة أجهزة الاستيراد" : "Manage Import Devices"}
+                </Button>
+              </div>
+            }
           >
             <div className="space-y-5">
+              {/* Collapsible Device Import Manager (safely archive/disable unused devices like DEV-GATE-IN/OUT) */}
+              {showDeviceManager && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+                  <div className="text-xs font-semibold text-slate-800">
+                    {isAr
+                      ? "تحديد الأجهزة المفعّلة للاستيراد اليدوي (يمكن تعطيل أو أرشفة الأجهزة غير المستخدمة دون حذف أي سجلات تاريخية)"
+                      : "Configure active devices shown for manual import (archive or disable unused devices without deleting historical data)"}
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {allDevices.map((d) => (
+                      <div
+                        key={d.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                      >
+                        <div>
+                          <span className="font-mono font-bold text-slate-900">{d.code}</span>{" "}
+                          <span className="text-slate-700">{d.name}</span>
+                          {!d.isActive && (
+                            <span className="ms-1.5 text-[10px] text-slate-400">
+                              ({isAr ? "مؤرشف" : "Archived"})
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {d.isActive && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() =>
+                                void handleToggleDeviceImport(d.id, {
+                                  manualImportEnabled: !d.manualImportEnabled,
+                                })
+                              }
+                            >
+                              {d.manualImportEnabled
+                                ? isAr ? "إخفاء من الاستيراد" : "Hide Slot"
+                                : isAr ? "إظهار بالاستيراد" : "Show Slot"}
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant={d.isActive ? "ghost" : "secondary"}
+                            onClick={() =>
+                              void handleToggleDeviceImport(d.id, { archive: d.isActive })
+                            }
+                          >
+                            {d.isActive
+                              ? isAr ? "أرشفة" : "Archive"
+                              : isAr ? "استعادة" : "Restore"}
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
                 <FormField
-                  label={isAr ? "تاريخ بداية الفترة" : "Period Start Date"}
+                  label={isAr ? "تاريخ بداية الفترة الافتراضي" : "Default Period Start Date"}
                   required
                 >
                   <Input
@@ -583,7 +935,7 @@ function AttendanceImportAndSyncWorkspace() {
                   />
                 </FormField>
                 <FormField
-                  label={isAr ? "تاريخ نهاية الفترة" : "Period End Date"}
+                  label={isAr ? "تاريخ نهاية الفترة الافتراضي" : "Default Period End Date"}
                   required
                 >
                   <Input
@@ -595,25 +947,38 @@ function AttendanceImportAndSyncWorkspace() {
                     }}
                   />
                 </FormField>
-                <label className="flex items-center gap-2 text-xs text-slate-700 pb-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={saveDeviceProfiles}
-                    onChange={(e) => setSaveDeviceProfiles(e.target.checked)}
-                    className="rounded border-slate-300 text-emerald-600"
-                  />
-                  <span>
-                    {isAr
-                      ? "حفظ إعدادات الأعمدة المخصصة لكل جهاز تلقائياً"
-                      : "Remember custom column profiles per device"}
-                  </span>
-                </label>
+                <div className="flex flex-col gap-2 pb-1">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      copyDatesToAllDevices({ startDate: periodStartDate, endDate: periodEndDate })
+                    }
+                  >
+                    <Copy className="w-3.5 h-3.5 me-1" />
+                    {isAr ? "نسخ نطاق التاريخ لجميع الأجهزة" : "Copy Date Range to All Devices"}
+                  </Button>
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={saveDeviceProfiles}
+                      onChange={(e) => setSaveDeviceProfiles(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-600"
+                    />
+                    <span>
+                      {isAr
+                        ? "حفظ إعدادات الأعمدة المخصصة لكل جهاز"
+                        : "Remember custom column profiles per device"}
+                    </span>
+                  </label>
+                </div>
               </div>
 
-              {/* Device Upload Slots (IN-01 Entrance, OUT-01 Exit, + any additional active devices) */}
+              {/* Dynamic Device Upload Slots (Green for Entrance, Amber for Exit) */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {devices.map((dev) => {
                   const sel = selectedFiles[dev.id];
+                  const devRange = getDeviceRange(dev.id);
                   const isEntry =
                     dev.mode === "CHECK_IN_ONLY" ||
                     dev.mode === "DEPARTMENT_ENTRY";
@@ -625,13 +990,28 @@ function AttendanceImportAndSyncWorkspace() {
                     <div
                       key={dev.id}
                       className={`rounded-xl border-2 p-4 transition-all ${
-                        sel
-                          ? "border-emerald-500 bg-emerald-50/30"
-                          : "border-slate-200 bg-white"
+                        isEntry
+                          ? sel
+                            ? "border-emerald-600 bg-emerald-50/40"
+                            : "border-emerald-200 bg-emerald-50/15"
+                          : isExit
+                            ? sel
+                              ? "border-amber-500 bg-amber-50/40"
+                              : "border-amber-200 bg-amber-50/15"
+                            : sel
+                              ? "border-emerald-500 bg-emerald-50/30"
+                              : "border-slate-200 bg-white"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2 mb-3">
                         <div>
+                          <div className="text-[11px] font-bold uppercase tracking-wide mb-0.5 text-slate-600">
+                            {isEntry
+                              ? isAr ? "ملف جهاز الحضور" : "Check-In Device File"
+                              : isExit
+                                ? isAr ? "ملف جهاز الانصراف" : "Check-Out Device File"
+                                : isAr ? "ملف جهاز البصمة" : "Biometric Device File"}
+                          </div>
                           <div className="flex items-center gap-2">
                             <span className="font-mono text-sm font-bold text-slate-900">
                               {dev.code}
@@ -640,11 +1020,12 @@ function AttendanceImportAndSyncWorkspace() {
                               {dev.name}
                             </span>
                           </div>
-                          {dev.location && (
-                            <p className="text-xs text-slate-500 mt-0.5">
-                              {dev.location}
-                            </p>
-                          )}
+                          <div className="flex flex-wrap gap-2 text-[11px] text-slate-500 mt-0.5">
+                            {dev.serialNumber && (
+                              <span className="font-mono">SN: {dev.serialNumber}</span>
+                            )}
+                            {dev.location && <span>· {dev.location}</span>}
+                          </div>
                         </div>
                         <span
                           className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
@@ -659,13 +1040,41 @@ function AttendanceImportAndSyncWorkspace() {
                         </span>
                       </div>
 
+                      {/* Independent Date Range per Device Card (§02) */}
+                      <div className="grid grid-cols-2 gap-2 mb-3">
+                        <div>
+                          <label className="block text-[11px] text-slate-500 mb-0.5">
+                            {isAr ? "من تاريخ" : "Start Date"}
+                          </label>
+                          <Input
+                            type="date"
+                            value={devRange.startDate}
+                            onChange={(e) =>
+                              setDeviceRange(dev.id, { startDate: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-500 mb-0.5">
+                            {isAr ? "إلى تاريخ" : "End Date"}
+                          </label>
+                          <Input
+                            type="date"
+                            value={devRange.endDate}
+                            onChange={(e) =>
+                              setDeviceRange(dev.id, { endDate: e.target.value })
+                            }
+                          />
+                        </div>
+                      </div>
+
                       <div className="flex flex-wrap items-center gap-2">
                         <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
                           <span>
                             {sel
                               ? isAr
-                                ? "تغيير الملف"
-                                : "Change File"
+                                ? "استبدال الملف"
+                                : "Replace File"
                               : isAr
                                 ? "اختيار ملف الجهاز (DAT / LOG / TXT / CSV / XLSX)"
                                 : "Choose File (DAT / LOG / TXT / CSV / XLSX)"}
@@ -689,7 +1098,7 @@ function AttendanceImportAndSyncWorkspace() {
                               variant="ghost"
                               onClick={() => clearDeviceFile(dev.id)}
                             >
-                              {isAr ? "إزالة" : "Clear"}
+                              {isAr ? "إزالة الملف" : "Remove"}
                             </Button>
                           </>
                         )}
@@ -789,12 +1198,23 @@ function AttendanceImportAndSyncWorkspace() {
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
-                    variant={analysis ? "secondary" : "primary"}
+                    variant="primary"
+                    loading={creatingDraft}
+                    disabled={selectedCount === 0 || analyzing || confirming}
+                    onClick={() => void handleAnalyzeAndOpenReview()}
+                  >
+                    <FileCheck2 className="w-4 h-4 me-1" />
+                    {isAr
+                      ? "تحليل الملفات وفتح شاشة المراجعة"
+                      : "Analyze Files & Open Review"}
+                  </Button>
+                  <Button
+                    variant="secondary"
                     loading={analyzing}
-                    disabled={selectedCount === 0 || confirming}
+                    disabled={selectedCount === 0 || confirming || creatingDraft}
                     onClick={() => void handleAnalyzeFiles()}
                   >
-                    {isAr ? "تحليل الملفات" : "Analyze Files"}
+                    {isAr ? "تحليل سريع" : "Quick Analyze"}
                   </Button>
                   {analysis && (
                     <Button
@@ -956,10 +1376,100 @@ function AttendanceImportAndSyncWorkspace() {
             </DataCard>
           )}
 
-          {/* Import History Table */}
+          {/* Git-Style Reversible Import History (Server-Side Paginated & Filterable) */}
           <DataCard
-            title={isAr ? "سجل عمليات الاستيراد السابقة" : "Import History"}
+            title={isAr ? "سجل عمليات الاستيراد القابل للتراجع وإعادة التطبيق" : "Git-Style Reversible Import History"}
+            subtitle={`${historyTotal} ${isAr ? "عملية استيراد مسجلة" : "import operations recorded"}`}
+            actions={
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setShowTimeline((v) => !v)}
+              >
+                <History className="w-3.5 h-3.5 me-1" />
+                {isAr ? "الخط الزمني للعمليات" : "Operation Timeline"} ({operationLogs.length})
+              </Button>
+            }
           >
+            {/* Search & Filter Bar */}
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-2 mb-4">
+              <Input
+                value={historySearch}
+                onChange={(e) => {
+                  setHistorySearch(e.target.value);
+                  setHistoryPage(1);
+                }}
+                placeholder={isAr ? "بحث باسم الملف أو الفترة..." : "Search file name or period..."}
+              />
+              <select
+                className="h-9 rounded-lg border border-slate-300 px-2 text-xs bg-white"
+                value={historyDeviceId}
+                onChange={(e) => {
+                  setHistoryDeviceId(e.target.value);
+                  setHistoryPage(1);
+                }}
+              >
+                <option value="">{isAr ? "كل الأجهزة" : "All Devices"}</option>
+                {allDevices.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.code} — {d.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="h-9 rounded-lg border border-slate-300 px-2 text-xs bg-white"
+                value={historyStatus}
+                onChange={(e) => {
+                  setHistoryStatus(e.target.value);
+                  setHistoryPage(1);
+                }}
+              >
+                <option value="ALL">{isAr ? "كل الحالات" : "All States"}</option>
+                <option value="APPLIED">{isAr ? "مطبّق (APPLIED)" : "APPLIED"}</option>
+                <option value="REVERTED">{isAr ? "تم التراجع (REVERTED)" : "REVERTED"}</option>
+                <option value="FAILED">{isAr ? "فشل (FAILED)" : "FAILED"}</option>
+                <option value="PREVIEWED">{isAr ? "معاينة (PREVIEWED)" : "PREVIEWED"}</option>
+              </select>
+              <Input
+                type="date"
+                value={historyDateFrom}
+                onChange={(e) => {
+                  setHistoryDateFrom(e.target.value);
+                  setHistoryPage(1);
+                }}
+              />
+              <Input
+                type="date"
+                value={historyDateTo}
+                onChange={(e) => {
+                  setHistoryDateTo(e.target.value);
+                  setHistoryPage(1);
+                }}
+              />
+            </div>
+
+            {showTimeline && operationLogs.length > 0 && (
+              <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 max-h-56 overflow-y-auto text-xs">
+                <div className="font-semibold text-slate-700 mb-1">
+                  {isAr ? "الخط الزمني لعمليات الاستيراد والتراجع وإعادة التطبيق" : "Import, Revert & Reapply Timeline"}
+                </div>
+                {operationLogs.slice(0, 25).map((log) => (
+                  <div
+                    key={String(log.id)}
+                    className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-lg border border-slate-100 px-2.5 py-1.5"
+                  >
+                    <div className="flex items-center gap-2">
+                      <StatusBadge value={String(log.operation ?? "")} />
+                      <span className="text-slate-700">{String(log.reason ?? "—")}</span>
+                    </div>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      {formatDateTime(String(log.createdAt ?? ""))}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <DataTable<Record<string, unknown>>
               data={batches}
               rowKey={(b, i) => String(b.id ?? i)}
@@ -979,13 +1489,18 @@ function AttendanceImportAndSyncWorkspace() {
                 {
                   key: "device",
                   header: isAr ? "الجهاز" : "Device",
-                  render: (r) => (
-                    <span className="text-xs font-medium">
-                      {r.defaultDeviceId
-                        ? devNameById.get(String(r.defaultDeviceId)) ?? "—"
-                        : "—"}
-                    </span>
-                  ),
+                  render: (r) => {
+                    const dev = r.device as { code?: string; name?: string } | null | undefined;
+                    return (
+                      <span className="text-xs font-medium">
+                        {dev?.code
+                          ? `${dev.code} — ${dev.name ?? ""}`
+                          : r.defaultDeviceId
+                            ? devNameById.get(String(r.defaultDeviceId)) ?? "—"
+                            : "—"}
+                      </span>
+                    );
+                  },
                 },
                 {
                   key: "fileName",
@@ -1001,76 +1516,213 @@ function AttendanceImportAndSyncWorkspace() {
                   header: isAr ? "الفترة المغطاة" : "Declared Period",
                   render: (r) => (
                     <span className="font-mono text-xs">
-                      {r.coverageFrom
-                        ? String(r.coverageFrom).slice(0, 10)
-                        : "—"}{" "}
+                      {r.declaredStartDate
+                        ? String(r.declaredStartDate)
+                        : r.coverageFrom
+                          ? String(r.coverageFrom).slice(0, 10)
+                          : "—"}{" "}
                       →{" "}
-                      {r.coverageTo ? String(r.coverageTo).slice(0, 10) : "—"}
+                      {r.declaredEndDate
+                        ? String(r.declaredEndDate)
+                        : r.coverageTo
+                          ? String(r.coverageTo).slice(0, 10)
+                          : "—"}
                     </span>
                   ),
                 },
                 {
                   key: "counts",
-                  header: isAr ? "الحركات المدرجة" : "Inserted / Total",
+                  header: isAr ? "المقبولة / الإجمالي" : "Accepted / Total",
                   render: (r) => (
                     <span className="font-mono text-xs">
-                      {String(r.insertedEvents ?? 0)} /{" "}
-                      {String(r.totalRows ?? 0)}
+                      {String(r.insertedEvents ?? 0)} / {String(r.totalRows ?? 0)}
                     </span>
                   ),
                 },
                 {
                   key: "stage",
                   header: tc("status"),
-                  render: (r) => <StatusBadge value={String(r.stage ?? "")} />,
+                  render: (r) => {
+                    const st = String(r.operationState ?? r.stage ?? "");
+                    return <StatusBadge value={st} />;
+                  },
                 },
                 {
                   key: "actions",
                   header: tc("actions"),
-                  render: (r) =>
-                    r.stage === "COMPLETED" ? (
-                      reversingBatchId === String(r.id) ? (
-                        <div className="flex items-center gap-1.5">
-                          <Input
-                            placeholder={
-                              isAr ? "سبب التراجع..." : "Reversal reason..."
-                            }
-                            value={reverseReason}
-                            onChange={(e) => setReverseReason(e.target.value)}
-                          />
+                  render: (r) => {
+                    const st = String(r.operationState ?? r.stage ?? "");
+                    const isApplied = st === "APPLIED" || st === "COMPLETED";
+                    const isReverted = st === "REVERTED" || st === "REVERSED" || st === "FAILED";
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isApplied && (
                           <Button
                             size="sm"
-                            variant="danger"
-                            loading={submittingSync}
-                            onClick={() => void handleReverseBatch(String(r.id))}
+                            variant="secondary"
+                            onClick={() =>
+                              void openOperationModal("REVERT", {
+                                batchId: String(r.id),
+                                fileName: String(r.fileName ?? ""),
+                              })
+                            }
                           >
-                            {tc("confirm")}
+                            <Undo2 className="w-3.5 h-3.5 me-1" />
+                            {isAr ? "التراجع عن الاستيراد" : "Revert"}
                           </Button>
+                        )}
+                        {isReverted && (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() =>
+                              void openOperationModal("REAPPLY", {
+                                batchId: String(r.id),
+                                fileName: String(r.fileName ?? ""),
+                              })
+                            }
+                          >
+                            <Redo2 className="w-3.5 h-3.5 me-1" />
+                            {isAr ? "إعادة تطبيق الاستيراد" : "Reapply"}
+                          </Button>
+                        )}
+                        {Boolean(r.importSessionGroupId) && isApplied && (
                           <Button
                             size="sm"
                             variant="ghost"
-                            onClick={() => {
-                              setReversingBatchId(null);
-                              setReverseReason("");
-                            }}
+                            onClick={() =>
+                              void openOperationModal("REVERT", {
+                                sessionId: String(r.importSessionGroupId),
+                                fileName: isAr ? "كامل الجلسة" : "Entire Session",
+                              })
+                            }
                           >
-                            {tc("cancel")}
+                            {isAr ? "تراجع الجلسة" : "Revert Session"}
                           </Button>
-                        </div>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => setReversingBatchId(String(r.id))}
-                        >
-                          {isAr ? "تراجع" : "Reverse"}
-                        </Button>
-                      )
-                    ) : null,
+                        )}
+                        {Boolean(r.importSessionGroupId) && isReverted && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              void openOperationModal("REAPPLY", {
+                                sessionId: String(r.importSessionGroupId),
+                                fileName: isAr ? "كامل الجلسة" : "Entire Session",
+                              })
+                            }
+                          >
+                            {isAr ? "إعادة الجلسة" : "Reapply Session"}
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  },
                 },
               ]}
             />
+
+            {/* Server-Side Pagination Controls */}
+            {historyTotalPages > 1 && (
+              <div className="flex items-center justify-between pt-3 mt-3 border-t border-slate-100 text-xs">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={historyPage <= 1}
+                  onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                >
+                  {isAr ? "السابق" : "Previous"}
+                </Button>
+                <span className="text-slate-600">
+                  {isAr ? `صفحة ${historyPage} من ${historyTotalPages}` : `Page ${historyPage} of ${historyTotalPages}`}
+                </span>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={historyPage >= historyTotalPages}
+                  onClick={() => setHistoryPage((p) => Math.min(historyTotalPages, p + 1))}
+                >
+                  {isAr ? "التالي" : "Next"}
+                </Button>
+              </div>
+            )}
           </DataCard>
+
+          {/* Git-Style Revert / Reapply Confirmation Modal with Live Impact Preview */}
+          <Modal
+            open={Boolean(opModal)}
+            onClose={() => setOpModal(null)}
+            title={
+              opModal?.operation === "REVERT"
+                ? isAr ? "تأكيد التراجع عن الاستيراد (Git Revert)" : "Confirm Import Revert (Impact Preview)"
+                : isAr ? "تأكيد إعادة تطبيق الاستيراد (Reapply)" : "Confirm Import Reapply (Impact Preview)"
+            }
+          >
+            <div className="space-y-3 text-xs">
+              {opLoading && !opImpact ? (
+                <Skeleton className="h-24 w-full" />
+              ) : opImpact ? (
+                <>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                      <div className="text-slate-500">{isAr ? "الموظفون المتأثرون" : "Affected Employees"}</div>
+                      <div className="text-base font-bold text-slate-900">
+                        {String(opImpact.affectedEmployees ?? 0)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                      <div className="text-slate-500">{isAr ? "الحركات المتأثرة" : "Affected Transactions"}</div>
+                      <div className="text-base font-bold text-slate-900">
+                        {String(opImpact.affectedTransactions ?? 0)}
+                      </div>
+                    </div>
+                  </div>
+                  {Number(opImpact.survivingCrossSourceEvents ?? 0) > 0 && (
+                    <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900">
+                      {isAr
+                        ? `ملاحظة: توجد ${String(opImpact.survivingCrossSourceEvents)} حركة متطابقة من مصدر آخر نشط وستبقى فعالة دون فقدان.`
+                        : `Note: ${String(opImpact.survivingCrossSourceEvents)} overlapping transaction(s) are also present in another active batch or Auto Sync and will remain effective.`}
+                    </div>
+                  )}
+                  {Boolean(opImpact.blockedByLockedPeriod) && (
+                    <div className="p-2.5 rounded-lg bg-red-50 border border-red-300 text-red-900 font-medium">
+                      {isAr
+                        ? "محظور: هذه العملية تتقاطع مع فترة حضور مقفلة مالياً ولا يمكن تعديلها."
+                        : "Blocked: This operation overlaps a locked attendance period and cannot be modified."}
+                    </div>
+                  )}
+                </>
+              ) : null}
+
+              <FormField label={isAr ? "السبب (إلزامي)" : "Reason (required)"} required>
+                <Input
+                  value={opReason}
+                  onChange={(e) => setOpReason(e.target.value)}
+                  placeholder={
+                    opModal?.operation === "REVERT"
+                      ? isAr ? "مثال: تم رفع ملف جهاز الخروج بالخطأ في خانة الدخول" : "e.g., Exit file uploaded into Entrance slot by mistake"
+                      : isAr ? "مثال: إعادة تطبيق الدفعة المعتمدة بعد المراجعة" : "e.g., Reapplying verified import batch"
+                  }
+                />
+              </FormField>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <Button size="sm" variant="secondary" onClick={() => setOpModal(null)}>
+                  {tc("cancel")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant={opModal?.operation === "REVERT" ? "danger" : "primary"}
+                  loading={opLoading}
+                  disabled={opReason.trim().length < 3 || Boolean(opImpact?.blockedByLockedPeriod)}
+                  onClick={() => void executeGitOperation()}
+                >
+                  {opModal?.operation === "REVERT"
+                    ? isAr ? "تأكيد التراجع" : "Confirm Revert"
+                    : isAr ? "تأكيد إعادة التطبيق" : "Confirm Reapply"}
+                </Button>
+              </div>
+            </div>
+          </Modal>
         </div>
       ) : activeTab === "zkbioSync" ? (
         <div className="space-y-6">

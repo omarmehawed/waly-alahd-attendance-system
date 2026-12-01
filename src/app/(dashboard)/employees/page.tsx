@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import {
   PageHeader,
   DataCard,
@@ -71,6 +71,8 @@ interface GroupRow {
 }
 
 function EmployeesWorkspace() {
+  const locale = useLocale();
+  const isAr = locale === "ar";
   const t = useTranslations("employees");
   const td = useTranslations("departments");
   const tc = useTranslations("common");
@@ -78,6 +80,22 @@ function EmployeesWorkspace() {
   const { toast } = useToast();
   const router = useRouter();
   const searchParams = useSearchParams();
+
+  // Bulk Attendance Configuration state (§13)
+  const [selectedEmpIds, setSelectedEmpIds] = useState<string[]>([]);
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkEffectiveFrom, setBulkEffectiveFrom] = useState(
+    new Date().toISOString().slice(0, 10),
+  );
+  const [bulkReason, setBulkReason] = useState("");
+  const [bulkApplyWorkMode, setBulkApplyWorkMode] = useState(false);
+  const [bulkWorkMode, setBulkWorkMode] = useState<"FIXED_HOURS" | "SCHEDULED_ROSTER" | "FLEXIBLE" | "OPEN">("FIXED_HOURS");
+  const [bulkApplyDaily, setBulkApplyDaily] = useState(false);
+  const [bulkDailyHours, setBulkDailyHours] = useState("8");
+  const [bulkApplyMonthly, setBulkApplyMonthly] = useState(false);
+  const [bulkMonthlyHours, setBulkMonthlyHours] = useState("160");
+  const [bulkPreview, setBulkPreview] = useState<Record<string, unknown> | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const tabParam = searchParams.get("tab") ?? searchParams.get("filter") ?? "all";
   const activeTab = ["all", "active", "inactive", "groups", "biometricMapping"].includes(
@@ -432,7 +450,71 @@ function EmployeesWorkspace() {
     }
   }
 
+  async function submitBulkConfig(previewOnly: boolean) {
+    if (!orgId || selectedEmpIds.length === 0) return;
+    const fields: Record<string, unknown> = {};
+    if (bulkApplyWorkMode) fields.workMode = bulkWorkMode;
+    if (bulkApplyDaily) fields.requiredDailySeconds = Math.round(Number(bulkDailyHours) * 3600);
+    if (bulkApplyMonthly) fields.requiredMonthlySeconds = Math.round(Number(bulkMonthlyHours) * 3600);
+    if (Object.keys(fields).length === 0) {
+      toast("error", isAr ? "يرجى تحديد حقل واحد على الأقل للتعديل" : "Select at least one field to update");
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      const res = await fetch("/api/v1/employees/bulk-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          organizationId: orgId,
+          employeeIds: selectedEmpIds,
+          effectiveFrom: bulkEffectiveFrom,
+          reason: bulkReason.trim() || "Bulk attendance configuration",
+          previewOnly,
+          fields,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error?.message ?? "Bulk update failed");
+      if (previewOnly) {
+        setBulkPreview(json.data);
+      } else {
+        toast(
+          "success",
+          isAr
+            ? `تم تحديث إعدادات ${json.data.updatedCount} موظف وإعادة حساب الحضور`
+            : `Updated ${json.data.updatedCount} employee(s) and recalculated attendance`,
+        );
+        setBulkModalOpen(false);
+        setBulkPreview(null);
+        setSelectedEmpIds([]);
+        await loadEmployees(null);
+      }
+    } catch (err) {
+      toast("error", err instanceof Error ? err.message : "Bulk update failed");
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   const empColumns: DataColumn<EmpRow>[] = [
+    {
+      key: "select",
+      header: "",
+      render: (e) => (
+        <input
+          type="checkbox"
+          checked={selectedEmpIds.includes(e.id)}
+          onChange={(ev) =>
+            setSelectedEmpIds((prev) =>
+              ev.target.checked
+                ? [...new Set([...prev, e.id])]
+                : prev.filter((id) => id !== e.id),
+            )
+          }
+        />
+      ),
+    },
     {
       key: "code",
       header: t("employeeCode"),
@@ -585,6 +667,19 @@ function EmployeesWorkspace() {
         subtitle={t("subtitle")}
         actions={
           <>
+            {selectedEmpIds.length > 0 && (
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setBulkPreview(null);
+                  setBulkModalOpen(true);
+                }}
+              >
+                {isAr
+                  ? `تعديل إعدادات الحضور جماعياً (${selectedEmpIds.length})`
+                  : `Bulk Attendance Config (${selectedEmpIds.length})`}
+              </Button>
+            )}
             <Link
               href="/integrations/hospital-hr?tab=hospitalHr"
               className="inline-flex h-9 items-center rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors"
@@ -1407,6 +1502,138 @@ function EmployeesWorkspace() {
           }
         }}
       />
+
+      {/* Bulk Employee Attendance Configuration Modal (§13) */}
+      <Modal
+        open={bulkModalOpen}
+        onClose={() => setBulkModalOpen(false)}
+        title={
+          isAr
+            ? `تعديل إعدادات الحضور جماعياً (${selectedEmpIds.length} موظف)`
+            : `Bulk Attendance Configuration (${selectedEmpIds.length} employees)`
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-slate-600">
+            {isAr
+              ? "يتم تعديل الحقول المحددة فقط مع الحفاظ الكامل على السجل التاريخي ودون المساس ببيانات نظام المستشفى الأساسية."
+              : "Only explicitly checked fields are updated. Historical configuration versions are preserved and Hospital HR master fields are never modified."}
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <FormField label={isAr ? "تاريخ سريان التعديل" : "Effective Start Date"} required>
+              <Input
+                type="date"
+                value={bulkEffectiveFrom}
+                onChange={(e) => setBulkEffectiveFrom(e.target.value)}
+              />
+            </FormField>
+            <FormField label={isAr ? "سبب التعديل" : "Reason"}>
+              <Input
+                value={bulkReason}
+                onChange={(e) => setBulkReason(e.target.value)}
+                placeholder={isAr ? "مثال: تحديث نظام الدوام لشهر ديسمبر" : "e.g., December schedule update"}
+              />
+            </FormField>
+          </div>
+
+          <div className="space-y-2 border-t border-slate-100 pt-2">
+            <label className="flex items-center gap-2 font-medium text-slate-800">
+              <input
+                type="checkbox"
+                checked={bulkApplyWorkMode}
+                onChange={(e) => setBulkApplyWorkMode(e.target.checked)}
+              />
+              <span>{isAr ? "تحديث نمط الدوام" : "Update Work Mode"}</span>
+            </label>
+            {bulkApplyWorkMode && (
+              <Select
+                value={bulkWorkMode}
+                onChange={(e) => setBulkWorkMode(e.target.value as typeof bulkWorkMode)}
+              >
+                <option value="FIXED_HOURS">{isAr ? "ساعات عمل ثابتة" : "Fixed Hours"}</option>
+                <option value="SCHEDULED_ROSTER">{isAr ? "جدول ورديات" : "Scheduled Shifts"}</option>
+                <option value="FLEXIBLE">{isAr ? "دوام مرن" : "Flexible Hours"}</option>
+                <option value="OPEN">{isAr ? "مفتوح" : "Open Attendance"}</option>
+              </Select>
+            )}
+
+            <label className="flex items-center gap-2 font-medium text-slate-800">
+              <input
+                type="checkbox"
+                checked={bulkApplyDaily}
+                onChange={(e) => setBulkApplyDaily(e.target.checked)}
+              />
+              <span>{isAr ? "تحديث الساعات اليومية المطلوبة" : "Update Required Daily Hours"}</span>
+            </label>
+            {bulkApplyDaily && (
+              <Input
+                type="number"
+                min="0"
+                max="24"
+                step="0.5"
+                value={bulkDailyHours}
+                onChange={(e) => setBulkDailyHours(e.target.value)}
+              />
+            )}
+
+            <label className="flex items-center gap-2 font-medium text-slate-800">
+              <input
+                type="checkbox"
+                checked={bulkApplyMonthly}
+                onChange={(e) => setBulkApplyMonthly(e.target.checked)}
+              />
+              <span>{isAr ? "تحديث الساعات الشهرية المطلوبة" : "Update Required Monthly Hours"}</span>
+            </label>
+            {bulkApplyMonthly && (
+              <Input
+                type="number"
+                min="0"
+                max="400"
+                step="1"
+                value={bulkMonthlyHours}
+                onChange={(e) => setBulkMonthlyHours(e.target.value)}
+              />
+            )}
+          </div>
+
+          {bulkPreview && (
+            <div className="rounded-lg border border-blue-200 bg-blue-50 p-2.5 text-blue-900">
+              <div>
+                <strong>{isAr ? "معاينة التأثير:" : "Preview Impact:"}</strong>{" "}
+                {String(bulkPreview.affectedCount)} {isAr ? "موظف" : "employees"} ·{" "}
+                {isAr ? "الحقول:" : "Fields:"} {((bulkPreview.selectedFields as string[]) ?? []).join(", ")}
+              </div>
+              {((bulkPreview.lockedPeriodWarnings as string[]) ?? []).length > 0 && (
+                <div className="text-red-700 mt-1">
+                  {isAr ? "تحذير فترات مقفلة:" : "Locked period warning:"}{" "}
+                  {((bulkPreview.lockedPeriodWarnings as string[]) ?? []).join(", ")}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button size="sm" variant="secondary" onClick={() => setBulkModalOpen(false)}>
+              {tc("cancel")}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={bulkBusy}
+              onClick={() => void submitBulkConfig(true)}
+            >
+              {isAr ? "معاينة التغييرات" : "Preview Changes"}
+            </Button>
+            <Button
+              size="sm"
+              loading={bulkBusy}
+              onClick={() => void submitBulkConfig(false)}
+            >
+              {isAr ? "حفظ وإعادة الاحتساب" : "Save & Recalculate"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

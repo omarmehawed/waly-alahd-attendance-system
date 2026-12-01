@@ -278,7 +278,8 @@ describe("P5 Exclusive Source Switching, ADMS Protocol, ZKBio SQLite Agent, Manu
         businessDate: new Date("2026-11-22T00:00:00Z"),
       },
     });
-    expect(day22?.attendanceStatus).toBe("ABSENT");
+    expect(day22?.attendanceStatus).toBe("OFF_DAY");
+    expect(day22?.effectiveDailyMode).toBe("FLEXIBLE");
     expect(day22?.completeness).toBe("VERIFIED_COMPLETE");
 
     // Authorized Reversal of Batch 1 (§07 Step 14)

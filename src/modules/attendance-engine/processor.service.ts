@@ -187,6 +187,12 @@ export async function processEmployeeAttendanceWindow(params: {
   preview?: boolean;
   allowLockedOverwrite?: boolean;
   evaluationTime?: Date;
+  /** Preview-only candidate raw events from Stage B Import Review (never persisted here) */
+  candidateRawEvents?: CanonicalRawEvent[];
+  /** Preview-only proposed manual adjustments from Stage B Import Review */
+  candidateAdjustments?: CanonicalEngineInput["approvedAdjustments"];
+  /** Preview-only candidate coverage windows from Stage B Import Review */
+  candidateCoverageWindows?: CoverageWindow[];
 }): Promise<{
   output: CanonicalEngineOutput;
   summary: EmployeeCalculationSummary;
@@ -251,53 +257,97 @@ export async function processEmployeeAttendanceWindow(params: {
       orderBy: { occurredAt: "asc" },
     });
 
-    // Exclude events from REVERSED import batches or CONFIRMED_DUPLICATE links
+    // Exclude events from REVERSED import batches ONLY when no other active batch contribution exists (§09)
+    const rawIds = rawRows.map((r) => r.id);
     const batchIds = [
       ...new Set(rawRows.map((r) => r.importBatchId).filter((x): x is string => Boolean(x))),
     ];
-    const reversedBatches =
+    const [reversedBatches, activeContributions] = await Promise.all([
       batchIds.length > 0
-        ? await tx.importBatch.findMany({
-            where: { id: { in: batchIds }, stage: "REVERSED" },
+        ? tx.importBatch.findMany({
+            where: { id: { in: batchIds }, stage: { in: ["REVERSED", "REVERTING"] } },
             select: { id: true },
           })
-        : [];
+        : Promise.resolve([]),
+      rawIds.length > 0
+        ? tx.importBatchEventContribution.findMany({
+            where: { rawEventId: { in: rawIds }, isActive: true },
+            select: { rawEventId: true, importBatchId: true },
+          })
+        : Promise.resolve([]),
+    ]);
     const reversedSet = new Set(reversedBatches.map((b) => b.id));
+    const activeContribEventIds = new Set<string>();
+    for (const c of activeContributions) {
+      if (!reversedSet.has(c.importBatchId)) {
+        activeContribEventIds.add(c.rawEventId);
+      }
+    }
+
+    // First determine which raw rows are individually active (not solely owned by a reverted batch)
+    const individuallyActiveIds = new Set<string>();
+    for (const r of rawRows) {
+      if (!r.importBatchId) {
+        individuallyActiveIds.add(r.id);
+      } else if (!reversedSet.has(r.importBatchId) || activeContribEventIds.has(r.id)) {
+        individuallyActiveIds.add(r.id);
+      }
+    }
 
     const dupLinks =
       rawRows.length > 0
         ? await tx.eventDuplicateLink.findMany({
             where: {
               OR: [
-                { duplicateEventId: { in: rawRows.map((r) => r.id) } },
-                { primaryEventId: { in: rawRows.map((r) => r.id) } },
+                { duplicateEventId: { in: rawIds } },
+                { primaryEventId: { in: rawIds } },
               ],
               status: "CONFIRMED_DUPLICATE",
             },
             select: { primaryEventId: true, duplicateEventId: true },
           })
         : [];
-    const confirmedDupSet = new Set(dupLinks.map((d) => d.duplicateEventId));
+    // §09 CRITICAL: Only suppress duplicateEventId when its primaryEventId is STILL active!
+    // If primaryEventId came from a reverted import batch, an equivalent active event from
+    // ZKBio Time or another active import batch automatically remains effective!
+    const confirmedDupSet = new Set<string>();
+    for (const dl of dupLinks) {
+      if (individuallyActiveIds.has(dl.primaryEventId)) {
+        confirmedDupSet.add(dl.duplicateEventId);
+      }
+    }
 
     // §08 Preserve cross-method provenance (e.g. both MANUAL_FILE_IMPORT & ZKBIO_TIME)
     const rawSourceById = new Map(rawRows.map((r) => [r.id, r.sourceKind]));
     const extraSourcesByPrimaryId = new Map<string, Set<typeof rawRows[number]["sourceKind"]>>();
     for (const dl of dupLinks) {
-      const dupSrc = rawSourceById.get(dl.duplicateEventId);
-      if (dupSrc) {
-        const set = extraSourcesByPrimaryId.get(dl.primaryEventId) ?? new Set();
-        set.add(dupSrc);
-        extraSourcesByPrimaryId.set(dl.primaryEventId, set);
+      if (
+        individuallyActiveIds.has(dl.primaryEventId) &&
+        individuallyActiveIds.has(dl.duplicateEventId)
+      ) {
+        const dupSrc = rawSourceById.get(dl.duplicateEventId);
+        if (dupSrc) {
+          const set = extraSourcesByPrimaryId.get(dl.primaryEventId) ?? new Set();
+          set.add(dupSrc);
+          extraSourcesByPrimaryId.set(dl.primaryEventId, set);
+        }
       }
     }
 
     const activeRawRows = rawRows.filter(
-      (r) => !reversedSet.has(r.importBatchId ?? "") && !confirmedDupSet.has(r.id),
+      (r) => individuallyActiveIds.has(r.id) && !confirmedDupSet.has(r.id),
     );
+
+    const previewCandidateEvents = params.preview
+      ? (params.candidateRawEvents ?? [])
+      : [];
 
     // Load devices & historical config versions
     const deviceIds = [
-      ...new Set(activeRawRows.map((r) => r.deviceId).filter((x): x is string => Boolean(x))),
+      ...new Set([
+        ...activeRawRows.map((r) => r.deviceId).filter((x): x is string => Boolean(x)),
+        ...previewCandidateEvents.map((r) => r.deviceId).filter((x): x is string => Boolean(x)),
+      ]),
     ];
     const devices =
       deviceIds.length > 0
@@ -388,6 +438,7 @@ export async function processEmployeeAttendanceWindow(params: {
           organizationId: empRow.organizationId,
           employeeId: empRow.id,
           status: { in: ["APPROVED", "APPLIED"] },
+          revertedAt: null,
           businessDate: { gte: minDateObj, lte: maxDateObj },
         },
       }),
@@ -612,12 +663,23 @@ export async function processEmployeeAttendanceWindow(params: {
         r.endAt !== null,
     );
 
+    const existingFpSet = new Set(canonicalEvents.map((e) => e.fingerprint));
+    const mergedRawEvents: CanonicalRawEvent[] = [
+      ...canonicalEvents,
+      ...previewCandidateEvents.filter((c) => !existingFpSet.has(c.fingerprint)),
+    ].sort((a, b) => a.occurredAtUtc.localeCompare(b.occurredAtUtc));
+
+    const mergedCoverageWindows: CoverageWindow[] = [
+      ...coverageWindows,
+      ...(params.preview ? (params.candidateCoverageWindows ?? []) : []),
+    ];
+
     const engineInput: CanonicalEngineInput = {
       evaluationTimeUtc: evalTime.toISOString(),
       dateFrom: params.dateFrom,
       dateTo: params.dateTo,
       employee: employeeIdentity,
-      rawEvents: canonicalEvents,
+      rawEvents: mergedRawEvents,
       devicesById,
       policiesByDate,
       rosterDayOverrides,
@@ -665,16 +727,19 @@ export async function processEmployeeAttendanceWindow(params: {
         partialStartLocal: l.partialStart,
         partialEndLocal: l.partialEnd,
       })),
-      coverageWindows,
+      coverageWindows: mergedCoverageWindows,
       lockedDates,
-      approvedAdjustments: adjustments
-        .filter((a) => a.kind !== "POST_LOCK_ADJUSTMENT" && a.kind !== "LEAVE_CORRECTION" && a.kind !== "MAPPING_CORRECTION")
-        .map((a) => ({
-          adjustmentId: a.id,
-          kind: a.kind as never,
-          businessDate: dateColToYmd(a.businessDate),
-          value: ((a.finalValue ?? a.proposedValue) as Record<string, unknown>) ?? {},
-        })),
+      approvedAdjustments: [
+        ...adjustments
+          .filter((a) => a.kind !== "POST_LOCK_ADJUSTMENT" && a.kind !== "LEAVE_CORRECTION" && a.kind !== "MAPPING_CORRECTION")
+          .map((a) => ({
+            adjustmentId: a.id,
+            kind: a.kind as never,
+            businessDate: dateColToYmd(a.businessDate),
+            value: ((a.finalValue ?? a.proposedValue) as Record<string, unknown>) ?? {},
+          })),
+        ...(params.preview ? (params.candidateAdjustments ?? []) : []),
+      ],
       rules: applicableRules,
       calendarId: empRow.calendarId,
       calendarDayOverrides: {},
@@ -720,6 +785,7 @@ export async function processEmployeeAttendanceWindow(params: {
       const isDifferent =
         !prior ||
         sourcesChanged ||
+        prior.effectiveDailyMode !== proposed.effectiveDailyMode ||
         prior.workedSeconds !== proposed.workedSeconds ||
         prior.overtimeSeconds !== proposed.overtimeSeconds ||
         prior.lateSeconds !== proposed.lateSeconds ||
@@ -789,6 +855,7 @@ export async function processEmployeeAttendanceWindow(params: {
           branchId: proposed.branchId,
           departmentId: proposed.departmentId,
           shiftCode: proposed.shiftCode,
+          effectiveDailyMode: proposed.effectiveDailyMode ?? "FLEXIBLE",
           scheduledStart: proposed.scheduledStartUtc
             ? new Date(proposed.scheduledStartUtc)
             : null,
@@ -837,6 +904,9 @@ export async function processEmployeeAttendanceWindow(params: {
             trace: proposed.trace,
             narrative: proposed.narrative,
             postShiftSeconds: proposed.postShiftSeconds,
+            effectiveDailyMode: proposed.effectiveDailyMode ?? "FLEXIBLE",
+            latenessApplicable: proposed.latenessApplicable ?? false,
+            earlyDepartureApplicable: proposed.earlyDepartureApplicable ?? false,
           } as Prisma.InputJsonValue,
           revision: { increment: 1 },
           computedAt: new Date(),
@@ -850,6 +920,7 @@ export async function processEmployeeAttendanceWindow(params: {
           branchId: proposed.branchId,
           departmentId: proposed.departmentId,
           shiftCode: proposed.shiftCode,
+          effectiveDailyMode: proposed.effectiveDailyMode ?? "FLEXIBLE",
           scheduledStart: proposed.scheduledStartUtc
             ? new Date(proposed.scheduledStartUtc)
             : null,

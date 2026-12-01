@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/enterprise";
 import { Modal, TechnicalDetails } from "@/components/ui/overlays";
 import { DataTable } from "@/components/ui/data-table";
+import { EmployeeCompleteAttendanceHub } from "@/components/domain/employee-complete-attendance-hub";
 import { useToast } from "@/components/ui/toast";
 import { useEnumTranslator } from "@/i18n/enums";
 
@@ -639,13 +640,15 @@ function EmployeeProfileWorkspace() {
           },
           {
             key: "daily",
-            label: t("profileTabs.daily"),
-            badge: dailyResults.length,
+            label: isAr ? "الحضور والانصراف الكامل" : "Attendance & Timesheet",
           },
           {
             key: "monthly",
-            label: t("profileTabs.monthly"),
-            badge: monthlyRows.length,
+            label: isAr ? "الأرشيف الشهري التاريخي" : "Monthly Archive",
+          },
+          {
+            key: "biometric",
+            label: isAr ? "سجل البصمات والجلسات" : "Biometric History",
           },
           {
             key: "historical",
@@ -666,8 +669,32 @@ function EmployeeProfileWorkspace() {
         ]}
       />
 
+      {(activeTab === "daily" ||
+        activeTab === "monthly" ||
+        activeTab === "biometric") && (
+        <EmployeeCompleteAttendanceHub
+          employeeId={employeeId}
+          organizationId={String(profile.organizationId)}
+          initialMonth={searchParams.get("month") ?? undefined}
+          initialDateFrom={searchParams.get("dateFrom") ?? undefined}
+          initialDateTo={searchParams.get("dateTo") ?? undefined}
+          initialSubTab={
+            activeTab === "monthly"
+              ? "archive"
+              : activeTab === "biometric"
+                ? "biometric"
+                : "timesheet"
+          }
+        />
+      )}
+
       {activeTab === "overview" && (
         <DataCard title={t("profileTabs.info")}>
+          <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs font-medium text-emerald-950">
+            {isAr
+              ? "نظام الحضور الافتراضي: دوام مرن، ويتم تطبيق نظام الوردية في الأيام المحددة بجدول الورديات."
+              : "Default attendance: Flexible. Assigned shifts override flexible attendance for their effective dates."}
+          </div>
           {profile.origin === "HOSPITAL_HR" && (
             <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900">
               {t("hrLockedNotice")}

@@ -6,7 +6,30 @@ import { telemetry, type ProcessKind } from "@/infrastructure/telemetry/collecto
 
 const { Pool } = pg;
 
-const SCHEMA_REV = "20261129-2fa";
+const SCHEMA_REV = "20261201-freeze-ssl";
+
+/**
+ * Explicitly normalizes `sslmode=prefer|require|verify-ca` to `verify-full`
+ * (when `uselibpqcompat` is not specified) so `pg-connection-string` preserves
+ * pg v8's exact current security semantics without emitting a Node.js
+ * `SECURITY WARNING` in the Next.js dev console overlay.
+ */
+function normalizePgConnectionString(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const sslMode = parsed.searchParams.get("sslmode")?.toLowerCase();
+    if (
+      !parsed.searchParams.has("uselibpqcompat") &&
+      (sslMode === "prefer" || sslMode === "require" || sslMode === "verify-ca")
+    ) {
+      parsed.searchParams.set("sslmode", "verify-full");
+      return parsed.toString();
+    }
+  } catch {
+    // Non-URL connection strings are passed through untouched.
+  }
+  return rawUrl;
+}
 
 interface DbSingleton {
   schemaRev: string;
@@ -28,7 +51,7 @@ function createInstrumentedPool(processKind: ProcessKind): pg.Pool {
         : env.DB_POOL_MAX_WEB;
 
   const pool = new Pool({
-    connectionString: env.DATABASE_URL,
+    connectionString: normalizePgConnectionString(env.DATABASE_URL),
     max,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,

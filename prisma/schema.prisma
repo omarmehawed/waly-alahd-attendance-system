@@ -375,6 +375,9 @@ enum ImportStage {
   COMPLETED
   FAILED
   REVERSED
+  REVERTING
+  REAPPLYING
+  REVIEW_REQUIRED
 }
 
 enum ScheduleStatus {
@@ -627,6 +630,7 @@ model Organization {
   defaultLocale     String   @default("ar")
   dateFormat        String   @default("dd/MM/yyyy")
   timeFormat        String   @default("HH:mm")
+  flexibleByDefaultCutoverDate String @default("2026-12-01")
   weekStartsOn      Int      @default(6) // 0=Sunday ... 6=Saturday
   workingDays       Int[]    @default([0, 1, 2, 3, 4]) // Sun-Thu
   defaultWorkStart  String?  // HH:mm
@@ -1217,6 +1221,20 @@ model ImportBatch {
   timezone        String?
   defaultDeviceId String?     @db.Uuid // explicit admin choice only
   importSessionGroupId String? @db.Uuid
+  importDraftId   String?     @db.Uuid
+  parentBatchId   String?     @db.Uuid
+  declaredStartDate String?
+  declaredEndDate String?
+  detectedMinTimestamp DateTime? @db.Timestamptz(3)
+  detectedMaxTimestamp DateTime? @db.Timestamptz(3)
+  detectedDeviceSerial String?
+  deviceVerificationStatus String? // VERIFIED_MATCH | UNVERIFIED_WARNING | MISMATCH_BLOCKED
+  operationState  String?     // PREVIEWED | IMPORTING | APPLIED | REVERTING | REVERTED | REAPPLYING | FAILED | REVIEW_REQUIRED
+  replayPayload   Json?       // preserves approved/reviewed dataset & edits for idempotent Reapply
+  lastOperationAt DateTime?   @db.Timestamptz(3)
+  revertCount     Int         @default(0)
+  reapplyCount    Int         @default(0)
+  activeJobId     String?
   outOfPeriodCount Int        @default(0)
   lockedConflictCount Int     @default(0)
   coverageFrom    DateTime?   @db.Timestamptz(3)
@@ -1265,6 +1283,95 @@ model ImportBatchRow {
   @@unique([batchId, rowNumber])
   @@index([batchId, status])
   @@map("import_batch_rows")
+}
+
+/// Parent multi-device import session grouping independently identifiable device batches.
+model ImportSession {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  organizationId  String    @db.Uuid
+  importDraftId   String?   @db.Uuid
+  title           String?
+  status          String    @default("APPLIED") // IMPORTING | APPLIED | PARTIALLY_REVERTED | REVERTING | REVERTED | REAPPLYING | FAILED | REVIEW_REQUIRED
+  createdBy       String?
+  confirmedBy     String?
+  confirmedAt     DateTime? @db.Timestamptz(3)
+  lastOperationAt DateTime? @db.Timestamptz(3)
+  metadata        Json?
+  createdAt       DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@index([organizationId, createdAt])
+  @@map("import_sessions")
+}
+
+/// Explicit many-to-many contribution provenance between import batches and canonical raw events.
+/// An event stays effective whenever at least one authorized contribution (or non-import source) remains active.
+model ImportBatchEventContribution {
+  id             String     @id @default(uuid(7)) @db.Uuid
+  organizationId String     @db.Uuid
+  importBatchId  String     @db.Uuid
+  rawEventId     String     @db.Uuid
+  isActive       Boolean    @default(true)
+  sourceKind     SourceKind @default(MANUAL_FILE_IMPORT)
+  createdAt      DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime   @updatedAt @db.Timestamptz(3)
+
+  @@unique([importBatchId, rawEventId])
+  @@index([rawEventId, isActive])
+  @@index([importBatchId, isActive])
+  @@map("import_batch_event_contributions")
+}
+
+/// Append-only Git-style operation timeline for every Import, Revert, Reapply, Retry, and Device Correction.
+model ImportOperationLog {
+  id                   String    @id @default(uuid(7)) @db.Uuid
+  organizationId       String    @db.Uuid
+  importSessionId      String?   @db.Uuid
+  importBatchId        String?   @db.Uuid
+  operation            String    // IMPORT | REVERT | REAPPLY | RETRY | CORRECT_DEVICE
+  status               String    @default("SUCCEEDED") // QUEUED | RUNNING | SUCCEEDED | FAILED | BLOCKED
+  actorId              String?
+  reason               String?
+  affectedEmployees    Int       @default(0)
+  affectedTransactions Int       @default(0)
+  affectedDates        String[]
+  summary              Json?
+  errorMessage         String?
+  startedAt            DateTime  @default(now()) @db.Timestamptz(3)
+  completedAt          DateTime? @db.Timestamptz(3)
+  createdAt            DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([organizationId, createdAt])
+  @@index([importBatchId, createdAt])
+  @@index([importSessionId, createdAt])
+  @@map("import_operation_logs")
+}
+
+/// Isolated Stage A / Stage B Import Review Draft workspace (/sources/imports/[draftId]/review).
+/// Draft records NEVER affect production attendance until explicitly committed.
+model ImportDraft {
+  id                             String    @id @default(uuid(7)) @db.Uuid
+  organizationId                 String    @db.Uuid
+  status                         String    @default("REVIEWING") // DRAFT | REVIEWING | COMMITTING | COMMITTED | DISCARDED | CANCELLED | FAILED
+  title                          String?
+  timezone                       String    @default("Africa/Cairo")
+  files                          Json      // per-device file metadata, independent start/end dates, candidate rows
+  employeeDecisions              Json      // Record<employeeId, { status: PENDING_REVIEW|ACCEPTED|REJECTED, modified, rejectionReason?, acceptedAt?, acceptedBy? }>
+  proposedEdits                  Json      // array of isolated candidate edits / manual punches with reasons
+  excludedRowIdentities          String[]
+  includedBoundaryRowIdentities  String[]
+  activeEmployeeId               String?
+  summary                        Json?
+  committedSessionId             String?   @db.Uuid
+  createdBy                      String?
+  updatedBy                      String?
+  committedBy                    String?
+  committedAt                    DateTime? @db.Timestamptz(3)
+  createdAt                      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt                      DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@index([organizationId, status, updatedAt])
+  @@map("import_drafts")
 }
 
 model WebhookInbox {
@@ -1371,6 +1478,7 @@ model Device {
   statusMapping   Json?           // custom raw status -> direction
   connectionState ConnectionState @default(UNKNOWN)
   isActive        Boolean         @default(true)
+  manualImportEnabled Boolean     @default(true)
   acquisitionPaused Boolean       @default(false)
   status          LifecycleStatus @default(ACTIVE)
   lastHeartbeatAt DateTime?       @db.Timestamptz(3)
@@ -2184,6 +2292,7 @@ model AttendanceResult {
   branchId           String?           @db.Uuid
   departmentId       String?           @db.Uuid
   shiftCode          String?
+  effectiveDailyMode String?           // SCHEDULED_SHIFT | FLEXIBLE | DAY_OFF | APPROVED_LEAVE
   scheduledStart     DateTime?         @db.Timestamptz(3)
   scheduledEnd       DateTime?         @db.Timestamptz(3)
   actualFirstIn      DateTime?         @db.Timestamptz(3)
@@ -2360,6 +2469,9 @@ model AttendanceAdjustment {
   evidence       Json?
   targetRawEventId String?      @db.Uuid
   targetResultId String?        @db.Uuid
+  importBatchId  String?        @db.Uuid
+  importSessionId String?       @db.Uuid
+  revertedAt     DateTime?      @db.Timestamptz(3)
   approvalRequestId String?     @db.Uuid
   requestedBy    String
   appliedAt      DateTime?      @db.Timestamptz(3)

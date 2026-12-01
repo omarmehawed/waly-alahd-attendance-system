@@ -288,12 +288,13 @@ export async function resolvePoliciesForDateRange(
             "16:00",
         };
       } else if (effectiveModeSource.workMode === "SCHEDULED_ROSTER") {
-        if (activeArrangement && resolved.config.attendanceType === "SHIFT_BASED") {
-          arrConfigPatch = {
-            ...arrConfigPatch,
-            requireExplicitShiftForRoster: true,
-          };
-        }
+        // §01–§03 Flexible-by-Default: unassigned days default to FLEXIBLE,
+        // and any published shift assignment activates SCHEDULED_SHIFT automatically!
+        arrConfigPatch = {
+          ...arrConfigPatch,
+          requireExplicitShiftForRoster: false,
+          workingDays: [0, 1, 2, 3, 4, 5, 6],
+        };
       } else if (effectiveModeSource.workMode === "FLEXIBLE") {
         arrConfigPatch = {
           ...arrConfigPatch,

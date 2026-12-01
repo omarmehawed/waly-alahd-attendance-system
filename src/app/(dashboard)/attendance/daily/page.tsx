@@ -28,6 +28,11 @@ import {
 } from "@/components/ui/enterprise";
 import { Drawer, Modal, RowActionsMenu } from "@/components/ui/overlays";
 import { DataTable, type DataColumn } from "@/components/ui/data-table";
+import {
+  DepartmentAttendancePanel,
+  MonthlyEmployeeSummaryPanel,
+  ExcelCorrectionsPanel,
+} from "@/components/domain/attendance-operations-panels";
 import { useToast } from "@/components/ui/toast";
 import { useEnumTranslator } from "@/i18n/enums";
 
@@ -675,7 +680,15 @@ function AttendanceWorkspace() {
         onChange={setTab}
         items={[
           { key: "daily", label: t("tabs.daily"), badge: rows.length },
+          {
+            key: "departments",
+            label: isAr ? "حضور الأقسام" : "Department Attendance",
+          },
           { key: "monthly", label: t("tabs.monthly") },
+          {
+            key: "monthly_summary",
+            label: isAr ? "الملخص الشهري للموظفين" : "Monthly Employee Summary",
+          },
           { key: "statements", label: t("tabs.statements") },
           {
             key: "transactions",
@@ -686,10 +699,25 @@ function AttendanceWorkspace() {
             label: isAr ? "سجلات تحتاج مراجعة" : "Records Requiring Review",
             badge: reviewRows.length || undefined,
           },
+          {
+            key: "excel_corrections",
+            label: isAr ? "تصحيحات Excel" : "Excel Corrections",
+          },
         ]}
       />
 
-      {activeTab !== "monthly" && (
+      {activeTab === "departments" && <DepartmentAttendancePanel />}
+      {activeTab === "monthly_summary" && <MonthlyEmployeeSummaryPanel />}
+      {activeTab === "excel_corrections" && (
+        <ExcelCorrectionsPanel
+          organizationId={rows[0]?.organizationId ?? ""}
+        />
+      )}
+
+      {activeTab !== "monthly" &&
+        activeTab !== "departments" &&
+        activeTab !== "monthly_summary" &&
+        activeTab !== "excel_corrections" && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="flex flex-wrap items-center gap-3">
             <DateRangePicker

@@ -76,7 +76,52 @@ export const PreviewImportSchema = z
     { message: "Coverage date range is required" },
   );
 
-function detectFormat(fileName: string): "DAT" | "LOG" | "TXT" | "CSV" | "XLSX" {
+export function mapImportStageToOperationState(
+  stage: string,
+  explicitState?: string | null,
+):
+  | "PREVIEWED"
+  | "IMPORTING"
+  | "APPLIED"
+  | "REVERTING"
+  | "REVERTED"
+  | "REAPPLYING"
+  | "FAILED"
+  | "REVIEW_REQUIRED" {
+  if (
+    explicitState === "PREVIEWED" ||
+    explicitState === "IMPORTING" ||
+    explicitState === "APPLIED" ||
+    explicitState === "REVERTING" ||
+    explicitState === "REVERTED" ||
+    explicitState === "REAPPLYING" ||
+    explicitState === "FAILED" ||
+    explicitState === "REVIEW_REQUIRED"
+  ) {
+    return explicitState;
+  }
+  switch (stage) {
+    case "COMPLETED":
+      return "APPLIED";
+    case "REVERSED":
+      return "REVERTED";
+    case "PROCESSING":
+    case "CONFIRMED":
+      return "IMPORTING";
+    case "REVERTING":
+      return "REVERTING";
+    case "REAPPLYING":
+      return "REAPPLYING";
+    case "FAILED":
+      return "FAILED";
+    case "REVIEW_REQUIRED":
+      return "REVIEW_REQUIRED";
+    default:
+      return "PREVIEWED";
+  }
+}
+
+export function detectFormat(fileName: string): "DAT" | "LOG" | "TXT" | "CSV" | "XLSX" {
   const ext = path.extname(fileName).toLowerCase();
   if (ext === ".xlsx") return "XLSX";
   if (ext === ".csv") return "CSV";
@@ -85,7 +130,7 @@ function detectFormat(fileName: string): "DAT" | "LOG" | "TXT" | "CSV" | "XLSX" 
   return "TXT";
 }
 
-async function parseRowsFromBuffer(
+export async function parseRowsFromBuffer(
   buf: Buffer,
   format: "DAT" | "LOG" | "TXT" | "CSV" | "XLSX",
 ): Promise<Array<{ raw: string; cols: Record<string, string> | string[] }>> {
@@ -753,6 +798,21 @@ export async function executeConfirmedImportBatch(
       existingSameSourceByFp.map((e) => e.fingerprint),
     );
 
+    // §09 CRITICAL: Record many-to-many contribution provenance for overlapping same-source
+    // events so reverting an earlier batch preserves events also delivered by this batch!
+    if (existingSameSourceByFp.length > 0) {
+      await prisma.importBatchEventContribution.createMany({
+        data: existingSameSourceByFp.map((e) => ({
+          organizationId: batch.organizationId,
+          importBatchId: batch.id,
+          rawEventId: e.id,
+          isActive: true,
+          sourceKind: "MANUAL_FILE_IMPORT" as const,
+        })),
+        skipDuplicates: true,
+      });
+    }
+
     const eventsToIngest = rows
       .filter((r) => !existingSameSourceFpSet.has(r.fingerprint ?? ""))
       .map((r) => {
@@ -779,6 +839,18 @@ export async function executeConfirmedImportBatch(
       const res = await ingestRawPunchBatch(eventsToIngest);
       totalInserted += res.inserted;
       insertedIdsAll.push(...res.insertedEventIds);
+      if (res.insertedEventIds.length > 0) {
+        await prisma.importBatchEventContribution.createMany({
+          data: res.insertedEventIds.map((rawEventId) => ({
+            organizationId: batch.organizationId,
+            importBatchId: batch.id,
+            rawEventId,
+            isActive: true,
+            sourceKind: "MANUAL_FILE_IMPORT" as const,
+          })),
+          skipDuplicates: true,
+        });
+      }
     }
   }
 
@@ -843,11 +915,28 @@ export async function executeConfirmedImportBatch(
     });
   }
 
+  const now = new Date();
   await prisma.importBatch.update({
     where: { id: batch.id },
     data: {
       stage: "COMPLETED",
+      operationState: "APPLIED",
       insertedEvents: totalInserted,
+      lastOperationAt: now,
+    },
+  });
+
+  await prisma.importOperationLog.create({
+    data: {
+      organizationId: batch.organizationId,
+      importSessionId: batch.importSessionGroupId ?? null,
+      importBatchId: batch.id,
+      operation: "IMPORT",
+      status: "SUCCEEDED",
+      actorId: actorId ?? batch.confirmedBy ?? null,
+      reason: "Confirmed manual attendance file import",
+      affectedTransactions: totalInserted,
+      completedAt: now,
     },
   });
 
@@ -863,9 +952,256 @@ export async function executeConfirmedImportBatch(
   return { batchId: batch.id, insertedEvents: totalInserted };
 }
 
+async function computeBatchAffectedScope(batchIds: string[]) {
+  const prisma = getPrisma();
+  const batches = await prisma.importBatch.findMany({
+    where: { id: { in: batchIds } },
+  });
+  if (batches.length === 0) {
+    throw new AppError("NOT_FOUND", "Import batch not found", 404);
+  }
+  const orgId = batches[0]!.organizationId;
+  const tz = batches[0]!.timezone || "Africa/Cairo";
+
+  const [contribs, directRaw, batchAdjustments] = await Promise.all([
+    prisma.importBatchEventContribution.findMany({
+      where: { importBatchId: { in: batchIds } },
+      select: { importBatchId: true, rawEventId: true, isActive: true },
+    }),
+    prisma.rawPunchEvent.findMany({
+      where: { importBatchId: { in: batchIds } },
+      select: { id: true, resolvedEmployeeId: true, occurredAt: true, sourceTimezone: true },
+    }),
+    prisma.attendanceAdjustment.findMany({
+      where: { importBatchId: { in: batchIds } },
+      select: { id: true, employeeId: true, businessDate: true, status: true },
+    }),
+  ]);
+
+  const rawIdSet = new Set<string>([
+    ...contribs.map((c) => c.rawEventId),
+    ...directRaw.map((r) => r.id),
+  ]);
+
+  const allRaw =
+    rawIdSet.size > 0
+      ? await prisma.rawPunchEvent.findMany({
+          where: { id: { in: [...rawIdSet] } },
+          select: {
+            id: true,
+            resolvedEmployeeId: true,
+            occurredAt: true,
+            sourceTimezone: true,
+            importBatchId: true,
+          },
+        })
+      : [];
+
+  // Detect surviving events from other active batches or ZKBio Time / other sources (§09)
+  const [otherContribs, dupLinks] = await Promise.all([
+    rawIdSet.size > 0
+      ? prisma.importBatchEventContribution.findMany({
+          where: {
+            rawEventId: { in: [...rawIdSet] },
+            importBatchId: { notIn: batchIds },
+            isActive: true,
+          },
+          select: { rawEventId: true },
+        })
+      : Promise.resolve([]),
+    rawIdSet.size > 0
+      ? prisma.eventDuplicateLink.findMany({
+          where: {
+            primaryEventId: { in: [...rawIdSet] },
+            status: "CONFIRMED_DUPLICATE",
+          },
+          select: { primaryEventId: true, duplicateEventId: true },
+        })
+      : Promise.resolve([]),
+  ]);
+  const survivingEventIds = new Set<string>([
+    ...otherContribs.map((c) => c.rawEventId),
+    ...dupLinks.map((d) => d.primaryEventId),
+  ]);
+
+  const empIds = new Set<string>();
+  const dateSet = new Set<string>();
+
+  for (const r of allRaw) {
+    if (r.resolvedEmployeeId) empIds.add(r.resolvedEmployeeId);
+    const localYmd = formatLocalDate(utcToLocalParts(r.occurredAt, r.sourceTimezone || tz));
+    dateSet.add(localYmd);
+    // Include adjacent cross-midnight business dates (-1d / +1d)
+    const prevYmd = new Date(r.occurredAt.getTime() - 86_400_000).toISOString().slice(0, 10);
+    const nextYmd = new Date(r.occurredAt.getTime() + 86_400_000).toISOString().slice(0, 10);
+    dateSet.add(prevYmd);
+    dateSet.add(nextYmd);
+  }
+  for (const adj of batchAdjustments) {
+    empIds.add(adj.employeeId);
+    dateSet.add(adj.businessDate.toISOString().slice(0, 10));
+  }
+  for (const b of batches) {
+    if (b.declaredStartDate && b.declaredEndDate) {
+      for (const d of enumerateDatesInclusive(b.declaredStartDate, b.declaredEndDate)) {
+        dateSet.add(d);
+      }
+    } else if (b.coverageFrom && b.coverageTo) {
+      const f = formatLocalDate(utcToLocalParts(b.coverageFrom, b.timezone || tz));
+      const t = formatLocalDate(
+        utcToLocalParts(new Date(b.coverageTo.getTime() - 1000), b.timezone || tz),
+      );
+      if (f <= t) {
+        for (const d of enumerateDatesInclusive(f, t)) dateSet.add(d);
+      }
+    }
+  }
+
+  const affectedDates = [...dateSet].sort();
+  const minDate = affectedDates[0] ?? null;
+  const maxDate = affectedDates[affectedDates.length - 1] ?? null;
+
+  // Detect locked periods overlapping affected dates (§12)
+  const lockedPeriods =
+    minDate && maxDate
+      ? await prisma.attendancePeriod.findMany({
+          where: {
+            organizationId: orgId,
+            lockState: "LOCKED",
+            dateFrom: { lte: new Date(`${maxDate}T00:00:00.000Z`) },
+            dateTo: { gte: new Date(`${minDate}T00:00:00.000Z`) },
+          },
+          select: { id: true, code: true, name: true, dateFrom: true, dateTo: true },
+        })
+      : [];
+
+  // Detect unrelated subsequent adjustments that directly reference a raw event in these batches (§06)
+  const dependentAdjustments =
+    rawIdSet.size > 0
+      ? await prisma.attendanceAdjustment.findMany({
+          where: {
+            organizationId: orgId,
+            targetRawEventId: { in: [...rawIdSet] },
+            OR: [{ importBatchId: null }, { importBatchId: { notIn: batchIds } }],
+            revertedAt: null,
+          },
+          select: { id: true, employeeId: true, businessDate: true, kind: true, reason: true },
+        })
+      : [];
+
+  return {
+    orgId,
+    batches,
+    rawIds: [...rawIdSet],
+    affectedEmployeeIds: [...empIds],
+    affectedDates,
+    minDate,
+    maxDate,
+    lockedPeriods,
+    dependentAdjustments,
+    survivingCrossSourceCount: survivingEventIds.size,
+    batchAdjustmentIds: batchAdjustments.map((a) => a.id),
+  };
+}
+
+async function syncParentSessionStatus(sessionId: string | null | undefined) {
+  if (!sessionId) return;
+  const prisma = getPrisma();
+  const children = await prisma.importBatch.findMany({
+    where: { importSessionGroupId: sessionId },
+    select: { stage: true, operationState: true },
+  });
+  if (children.length === 0) return;
+  const states = children.map((c) => mapImportStageToOperationState(c.stage, c.operationState));
+  const allReverted = states.every((s) => s === "REVERTED");
+  const allApplied = states.every((s) => s === "APPLIED");
+  const anyFailed = states.some((s) => s === "FAILED");
+  const status = anyFailed
+    ? "FAILED"
+    : allReverted
+      ? "REVERTED"
+      : allApplied
+        ? "APPLIED"
+        : "PARTIALLY_REVERTED";
+  await prisma.importSession.updateMany({
+    where: { id: sessionId },
+    data: { status, lastOperationAt: new Date() },
+  });
+}
+
 /**
- * §07 Step 14: Authorized Reversal of an Import Batch's processing effects
- * without deleting immutable raw biometric events!
+ * §06 & §07 Preview Impact before Revert or Reapply (non-mutating).
+ */
+export async function previewImportOperationImpact(
+  actor: AuthenticatedActor,
+  params: { batchId?: string; sessionId?: string; operation: "REVERT" | "REAPPLY" },
+) {
+  const prisma = getPrisma();
+  let batchIds: string[] = [];
+  if (params.sessionId) {
+    const children = await prisma.importBatch.findMany({
+      where: { importSessionGroupId: params.sessionId },
+      select: { id: true },
+    });
+    batchIds = children.map((c) => c.id);
+  } else if (params.batchId) {
+    batchIds = [params.batchId];
+  }
+  if (batchIds.length === 0) {
+    throw new AppError("NOT_FOUND", "Target import batch or session not found", 404);
+  }
+
+  const scope = await computeBatchAffectedScope(batchIds);
+  const devices = await prisma.device.findMany({
+    where: {
+      id: {
+        in: scope.batches
+          .map((b) => b.defaultDeviceId)
+          .filter((x): x is string => Boolean(x)),
+      },
+    },
+    select: { id: true, code: true, name: true, mode: true },
+  });
+  const devMap = new Map(devices.map((d) => [d.id, d]));
+
+  const hasReplayData = scope.batches.every(
+    (b) => scope.rawIds.length > 0 || b.replayPayload !== null || b.insertedEvents >= 0,
+  );
+
+  return {
+    operation: params.operation,
+    sessionId: params.sessionId ?? scope.batches[0]?.importSessionGroupId ?? null,
+    batches: scope.batches.map((b) => ({
+      id: b.id,
+      fileName: b.fileName,
+      device: b.defaultDeviceId ? devMap.get(b.defaultDeviceId) ?? null : null,
+      declaredStartDate: b.declaredStartDate,
+      declaredEndDate: b.declaredEndDate,
+      operationState: mapImportStageToOperationState(b.stage, b.operationState),
+      insertedEvents: b.insertedEvents,
+    })),
+    affectedTransactions: scope.rawIds.length,
+    affectedEmployees: scope.affectedEmployeeIds.length,
+    affectedDates: scope.affectedDates,
+    batchAdjustmentsCount: scope.batchAdjustmentIds.length,
+    survivingCrossSourceEvents: scope.survivingCrossSourceCount,
+    dependentCorrectionsCount: scope.dependentAdjustments.length,
+    lockedPeriods: scope.lockedPeriods.map((lp) => ({
+      id: lp.id,
+      code: lp.code,
+      name: lp.name,
+      dateFrom: lp.dateFrom.toISOString().slice(0, 10),
+      dateTo: lp.dateTo.toISOString().slice(0, 10),
+    })),
+    blockedByLockedPeriod: scope.lockedPeriods.length > 0,
+    canReapply: hasReplayData,
+    requestedBy: actor.userId,
+  };
+}
+
+/**
+ * §06 Git-Style Revert of an Import Batch's effective contribution
+ * without deleting immutable raw biometric events or unrelated subsequent changes!
  */
 export async function reverseImportBatch(
   actor: AuthenticatedActor,
@@ -876,79 +1212,531 @@ export async function reverseImportBatch(
   const batch = await prisma.importBatch.findUnique({ where: { id: batchId } });
   if (!batch) throw new AppError("NOT_FOUND", "Import batch not found", 404);
 
-  const affectedRaw = await prisma.rawPunchEvent.findMany({
-    where: { importBatchId: batch.id, resolvedEmployeeId: { not: null } },
-    select: { resolvedEmployeeId: true, occurredAt: true, sourceTimezone: true },
+  const curState = mapImportStageToOperationState(batch.stage, batch.operationState);
+  if (curState === "REVERTING" || curState === "REAPPLYING" || curState === "IMPORTING") {
+    throw new AppError(
+      "OPERATION_IN_PROGRESS",
+      `Import batch is currently ${curState}; wait for the active operation to complete.`,
+      409,
+    );
+  }
+  if (curState === "REVERTED") {
+    return {
+      reversedBatchId: batch.id,
+      recomputedEmployees: 0,
+      alreadyReverted: true,
+    };
+  }
+
+  const scope = await computeBatchAffectedScope([batch.id]);
+  if (scope.lockedPeriods.length > 0) {
+    throw new AppError(
+      "LOCKED_PERIOD_CONFLICT",
+      `Cannot revert import batch because it overlaps locked attendance period(s): ${scope.lockedPeriods.map((p) => p.code).join(", ")}.`,
+      409,
+      { lockedPeriods: scope.lockedPeriods },
+    );
+  }
+
+  const now = new Date();
+  const opLog = await prisma.importOperationLog.create({
+    data: {
+      organizationId: batch.organizationId,
+      importSessionId: batch.importSessionGroupId ?? null,
+      importBatchId: batch.id,
+      operation: "REVERT",
+      status: "RUNNING",
+      actorId: actor.userId,
+      reason,
+      affectedEmployees: scope.affectedEmployeeIds.length,
+      affectedTransactions: scope.rawIds.length,
+      affectedDates: scope.affectedDates,
+      startedAt: now,
+    },
   });
 
-  await prisma.$transaction([
-    prisma.importBatch.update({
+  try {
+    // 1. Atomic concurrency transition & deactivation of contributions + batch-specific adjustments + coverage
+    await prisma.$transaction([
+      prisma.importBatch.update({
+        where: { id: batch.id },
+        data: {
+          stage: "REVERTING",
+          operationState: "REVERTING",
+          lastOperationAt: now,
+        },
+      }),
+      prisma.importBatchEventContribution.updateMany({
+        where: { importBatchId: batch.id },
+        data: { isActive: false },
+      }),
+      prisma.attendanceAdjustment.updateMany({
+        where: { importBatchId: batch.id },
+        data: { revertedAt: now },
+      }),
+      prisma.dataCoverageSegment.updateMany({
+        where: { importBatchId: batch.id },
+        data: { supersededById: batch.id },
+      }),
+    ]);
+
+    // 2. Flag unrelated subsequent corrections that directly depended on a reverted raw event (§06)
+    for (const dep of scope.dependentAdjustments) {
+      await prisma.attendanceException.upsert({
+        where: { dedupKey: `REVERT_DEP:${batch.id}:${dep.id}` },
+        update: { status: "OPEN", updatedAt: now },
+        create: {
+          organizationId: batch.organizationId,
+          type: "REVERT_DEPENDENT_CORRECTION",
+          severity: "HIGH",
+          status: "OPEN",
+          dedupKey: `REVERT_DEP:${batch.id}:${dep.id}`,
+          employeeId: dep.employeeId,
+          businessDate: dep.businessDate,
+          explanation: `Subsequent manual correction (${dep.kind}) depends on an event from reverted import batch ${batch.fileName}. Preserved for authorized review.`,
+          suggestedResolution: "Review dependent adjustment or reapply the import batch",
+          details: { importBatchId: batch.id, adjustmentId: dep.id, reason: dep.reason },
+        },
+      });
+    }
+
+    // 3. Recompute all affected employees across padded cross-midnight date window using Canonical Engine
+    if (scope.affectedEmployeeIds.length > 0 && scope.minDate && scope.maxDate) {
+      const run = await prisma.calculationRun.create({
+        data: {
+          organizationId: batch.organizationId,
+          kind: "RECALCULATION",
+          trigger: `REVERSE_IMPORT:${batch.id}`,
+          engineVersion: ENGINE_VERSION,
+          requestedBy: actor.userId,
+        },
+      });
+      for (const empId of scope.affectedEmployeeIds) {
+        await processEmployeeAttendanceWindow({
+          organizationId: batch.organizationId,
+          employeeId: empId,
+          dateFrom: scope.minDate,
+          dateTo: scope.maxDate,
+          calculationRunId: run.id,
+        });
+      }
+      await prisma.calculationRun.update({
+        where: { id: run.id },
+        data: {
+          status: "SUCCEEDED",
+          employeesTotal: scope.affectedEmployeeIds.length,
+          employeesDone: scope.affectedEmployeeIds.length,
+          completedAt: new Date(),
+        },
+      });
+    }
+
+    const doneAt = new Date();
+    await prisma.importBatch.update({
       where: { id: batch.id },
       data: {
         stage: "REVERSED",
+        operationState: "REVERTED",
         reversedBy: actor.userId,
-        reversedAt: new Date(),
+        reversedAt: doneAt,
         reverseReason: reason,
+        revertCount: { increment: 1 },
+        lastOperationAt: doneAt,
       },
+    });
+    await syncParentSessionStatus(batch.importSessionGroupId);
+
+    await prisma.importOperationLog.update({
+      where: { id: opLog.id },
+      data: {
+        status: "SUCCEEDED",
+        completedAt: doneAt,
+        summary: {
+          recomputedEmployees: scope.affectedEmployeeIds.length,
+          survivingCrossSourceEvents: scope.survivingCrossSourceCount,
+          flaggedDependentCorrections: scope.dependentAdjustments.length,
+        },
+      },
+    });
+
+    await recordAudit({
+      organizationId: batch.organizationId,
+      actorId: actor.userId,
+      action: "manual_import.reverse",
+      entityType: "ImportBatch",
+      entityId: batch.id,
+      after: {
+        reason,
+        recomputedEmployees: scope.affectedEmployeeIds.length,
+        survivingCrossSourceEvents: scope.survivingCrossSourceCount,
+      },
+    });
+
+    return {
+      reversedBatchId: batch.id,
+      recomputedEmployees: scope.affectedEmployeeIds.length,
+      survivingCrossSourceEvents: scope.survivingCrossSourceCount,
+      flaggedDependentCorrections: scope.dependentAdjustments.length,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await prisma.importBatch.update({
+      where: { id: batch.id },
+      data: { stage: "FAILED", operationState: "FAILED", errorMessage: msg },
+    });
+    await prisma.importOperationLog.update({
+      where: { id: opLog.id },
+      data: { status: "FAILED", errorMessage: msg, completedAt: new Date() },
+    });
+    throw err;
+  }
+}
+
+/**
+ * §07 Git-Style Reapply of a previously reverted Import Batch using its preserved
+ * approved dataset (exclusions, employee rejections, and recorded adjustments remain intact!).
+ */
+export async function reapplyImportBatch(
+  actor: AuthenticatedActor,
+  batchId: string,
+  reason: string,
+) {
+  const prisma = getPrisma();
+  const batch = await prisma.importBatch.findUnique({ where: { id: batchId } });
+  if (!batch) throw new AppError("NOT_FOUND", "Import batch not found", 404);
+
+  const curState = mapImportStageToOperationState(batch.stage, batch.operationState);
+  if (curState === "REVERTING" || curState === "REAPPLYING" || curState === "IMPORTING") {
+    throw new AppError(
+      "OPERATION_IN_PROGRESS",
+      `Import batch is currently ${curState}; wait for the active operation to complete.`,
+      409,
+    );
+  }
+  if (curState === "APPLIED") {
+    return {
+      reappliedBatchId: batch.id,
+      recomputedEmployees: 0,
+      alreadyApplied: true,
+    };
+  }
+  if (curState !== "REVERTED" && curState !== "FAILED") {
+    throw new AppError(
+      "INVALID_STATE",
+      `Only REVERTED or FAILED batches can be reapplied (current state: ${curState}).`,
+      409,
+    );
+  }
+
+  const scope = await computeBatchAffectedScope([batch.id]);
+  if (scope.lockedPeriods.length > 0) {
+    throw new AppError(
+      "LOCKED_PERIOD_CONFLICT",
+      `Cannot reapply import batch because it overlaps locked attendance period(s): ${scope.lockedPeriods.map((p) => p.code).join(", ")}.`,
+      409,
+      { lockedPeriods: scope.lockedPeriods },
+    );
+  }
+
+  const now = new Date();
+  const opLog = await prisma.importOperationLog.create({
+    data: {
+      organizationId: batch.organizationId,
+      importSessionId: batch.importSessionGroupId ?? null,
+      importBatchId: batch.id,
+      operation: "REAPPLY",
+      status: "RUNNING",
+      actorId: actor.userId,
+      reason,
+      affectedEmployees: scope.affectedEmployeeIds.length,
+      affectedTransactions: scope.rawIds.length,
+      affectedDates: scope.affectedDates,
+      startedAt: now,
+    },
+  });
+
+  try {
+    // 1. Reactivate ONLY the approved event contributions & batch-scoped adjustments
+    //    (rejected employees and excluded rows were never added to contributions or adjustments!)
+    await prisma.$transaction([
+      prisma.importBatch.update({
+        where: { id: batch.id },
+        data: {
+          stage: "REAPPLYING",
+          operationState: "REAPPLYING",
+          errorMessage: null,
+          lastOperationAt: now,
+        },
+      }),
+      prisma.importBatchEventContribution.updateMany({
+        where: { importBatchId: batch.id },
+        data: { isActive: true },
+      }),
+      prisma.attendanceAdjustment.updateMany({
+        where: { importBatchId: batch.id },
+        data: { revertedAt: null },
+      }),
+      // Restore coverage evidence as RECEIVED (never auto-upgrade to VERIFIED_COMPLETE per §11)
+      prisma.dataCoverageSegment.updateMany({
+        where: { importBatchId: batch.id },
+        data: { supersededById: null, completeness: "RECEIVED" },
+      }),
+    ]);
+
+    // Ensure legacy batches created before ImportBatchEventContribution also have active rows
+    if (scope.rawIds.length > 0) {
+      await prisma.importBatchEventContribution.createMany({
+        data: scope.rawIds.map((rawEventId) => ({
+          organizationId: batch.organizationId,
+          importBatchId: batch.id,
+          rawEventId,
+          isActive: true,
+          sourceKind: "MANUAL_FILE_IMPORT" as const,
+        })),
+        skipDuplicates: true,
+      });
+    }
+
+    // 2. Recompute affected employees using Canonical Attendance Engine
+    if (scope.affectedEmployeeIds.length > 0 && scope.minDate && scope.maxDate) {
+      const run = await prisma.calculationRun.create({
+        data: {
+          organizationId: batch.organizationId,
+          kind: "RECALCULATION",
+          trigger: `REAPPLY_IMPORT:${batch.id}`,
+          engineVersion: ENGINE_VERSION,
+          requestedBy: actor.userId,
+        },
+      });
+      for (const empId of scope.affectedEmployeeIds) {
+        await processEmployeeAttendanceWindow({
+          organizationId: batch.organizationId,
+          employeeId: empId,
+          dateFrom: scope.minDate,
+          dateTo: scope.maxDate,
+          calculationRunId: run.id,
+        });
+      }
+      await prisma.calculationRun.update({
+        where: { id: run.id },
+        data: {
+          status: "SUCCEEDED",
+          employeesTotal: scope.affectedEmployeeIds.length,
+          employeesDone: scope.affectedEmployeeIds.length,
+          completedAt: new Date(),
+        },
+      });
+    }
+
+    const doneAt = new Date();
+    await prisma.importBatch.update({
+      where: { id: batch.id },
+      data: {
+        stage: "COMPLETED",
+        operationState: "APPLIED",
+        reapplyCount: { increment: 1 },
+        lastOperationAt: doneAt,
+      },
+    });
+    await syncParentSessionStatus(batch.importSessionGroupId);
+
+    await prisma.importOperationLog.update({
+      where: { id: opLog.id },
+      data: {
+        status: "SUCCEEDED",
+        completedAt: doneAt,
+        summary: {
+          recomputedEmployees: scope.affectedEmployeeIds.length,
+          restoredTransactions: scope.rawIds.length,
+          restoredAdjustments: scope.batchAdjustmentIds.length,
+        },
+      },
+    });
+
+    await recordAudit({
+      organizationId: batch.organizationId,
+      actorId: actor.userId,
+      action: "manual_import.reapply",
+      entityType: "ImportBatch",
+      entityId: batch.id,
+      after: {
+        reason,
+        recomputedEmployees: scope.affectedEmployeeIds.length,
+        restoredTransactions: scope.rawIds.length,
+      },
+    });
+
+    return {
+      reappliedBatchId: batch.id,
+      recomputedEmployees: scope.affectedEmployeeIds.length,
+      restoredTransactions: scope.rawIds.length,
+      restoredAdjustments: scope.batchAdjustmentIds.length,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await prisma.importBatch.update({
+      where: { id: batch.id },
+      data: { stage: "FAILED", operationState: "FAILED", errorMessage: msg },
+    });
+    await prisma.importOperationLog.update({
+      where: { id: opLog.id },
+      data: { status: "FAILED", errorMessage: msg, completedAt: new Date() },
+    });
+    throw err;
+  }
+}
+
+export async function revertImportSession(
+  actor: AuthenticatedActor,
+  sessionId: string,
+  reason: string,
+) {
+  const prisma = getPrisma();
+  const children = await prisma.importBatch.findMany({
+    where: { importSessionGroupId: sessionId },
+    orderBy: { createdAt: "asc" },
+  });
+  if (children.length === 0) {
+    throw new AppError("NOT_FOUND", "Import session not found", 404);
+  }
+  // Pre-validate locked periods across the entire session atomically before mutating any child
+  const scope = await computeBatchAffectedScope(children.map((c) => c.id));
+  if (scope.lockedPeriods.length > 0) {
+    throw new AppError(
+      "LOCKED_PERIOD_CONFLICT",
+      `Cannot revert import session because it overlaps locked attendance period(s): ${scope.lockedPeriods.map((p) => p.code).join(", ")}.`,
+      409,
+      { lockedPeriods: scope.lockedPeriods },
+    );
+  }
+  const results = [];
+  for (const child of children) {
+    const res = await reverseImportBatch(actor, child.id, reason);
+    results.push(res);
+  }
+  await syncParentSessionStatus(sessionId);
+  return { sessionId, revertedBatches: results.length, results };
+}
+
+export async function reapplyImportSession(
+  actor: AuthenticatedActor,
+  sessionId: string,
+  reason: string,
+) {
+  const prisma = getPrisma();
+  const children = await prisma.importBatch.findMany({
+    where: { importSessionGroupId: sessionId },
+    orderBy: { createdAt: "asc" },
+  });
+  if (children.length === 0) {
+    throw new AppError("NOT_FOUND", "Import session not found", 404);
+  }
+  const scope = await computeBatchAffectedScope(children.map((c) => c.id));
+  if (scope.lockedPeriods.length > 0) {
+    throw new AppError(
+      "LOCKED_PERIOD_CONFLICT",
+      `Cannot reapply import session because it overlaps locked attendance period(s): ${scope.lockedPeriods.map((p) => p.code).join(", ")}.`,
+      409,
+      { lockedPeriods: scope.lockedPeriods },
+    );
+  }
+  const results = [];
+  for (const child of children) {
+    const res = await reapplyImportBatch(actor, child.id, reason);
+    results.push(res);
+  }
+  await syncParentSessionStatus(sessionId);
+  return { sessionId, reappliedBatches: results.length, results };
+}
+
+/**
+ * §04 Server-side paginated Git-style Import History (replaces latest-50 limit!).
+ */
+export async function listImportHistoryPaginated(params: {
+  organizationId?: string;
+  page?: number;
+  pageSize?: number;
+  search?: string;
+  deviceId?: string;
+  status?: string;
+  dateFrom?: string;
+  dateTo?: string;
+}) {
+  const prisma = getPrisma();
+  const page = Math.max(1, params.page ?? 1);
+  const pageSize = Math.min(100, Math.max(1, params.pageSize ?? 20));
+  const where: Prisma.ImportBatchWhereInput = {};
+  if (params.organizationId) where.organizationId = params.organizationId;
+  if (params.deviceId) where.defaultDeviceId = params.deviceId;
+  if (params.search?.trim()) {
+    where.OR = [
+      { fileName: { contains: params.search.trim(), mode: "insensitive" } },
+      { declaredStartDate: { contains: params.search.trim() } },
+      { declaredEndDate: { contains: params.search.trim() } },
+    ];
+  }
+  if (params.status && params.status !== "ALL") {
+    if (params.status === "APPLIED") {
+      where.OR = [{ operationState: "APPLIED" }, { stage: "COMPLETED" }];
+    } else if (params.status === "REVERTED") {
+      where.OR = [{ operationState: "REVERTED" }, { stage: "REVERSED" }];
+    } else {
+      where.operationState = params.status;
+    }
+  }
+  if (params.dateFrom || params.dateTo) {
+    where.createdAt = {
+      ...(params.dateFrom ? { gte: new Date(`${params.dateFrom}T00:00:00.000Z`) } : {}),
+      ...(params.dateTo ? { lte: new Date(`${params.dateTo}T23:59:59.999Z`) } : {}),
+    };
+  }
+
+  const [total, items, devices, sessions, logs] = await Promise.all([
+    prisma.importBatch.count({ where }),
+    prisma.importBatch.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
     }),
-    prisma.dataCoverageSegment.updateMany({
-      where: { importBatchId: batch.id },
-      data: { supersededById: batch.id },
+    prisma.device.findMany({
+      select: { id: true, code: true, name: true, mode: true, serialNumber: true },
+    }),
+    prisma.importSession.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 100,
+    }),
+    prisma.importOperationLog.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 100,
     }),
   ]);
 
-  // Recompute affected employees/dates so derived sessions & results exclude the reversed batch!
-  const empIds = [
-    ...new Set(
-      affectedRaw
-        .map((r) => r.resolvedEmployeeId)
-        .filter((x): x is string => Boolean(x)),
-    ),
-  ];
+  const devMap = new Map(devices.map((d) => [d.id, d]));
+  const sessionMap = new Map(sessions.map((s) => [s.id, s]));
 
-  if (empIds.length > 0 && affectedRaw.length > 0) {
-    const times = affectedRaw.map((r) => r.occurredAt.getTime());
-    const minYmd = new Date(Math.min(...times) - 86_400_000).toISOString().slice(0, 10);
-    const maxYmd = new Date(Math.max(...times) + 86_400_000).toISOString().slice(0, 10);
-    const run = await prisma.calculationRun.create({
-      data: {
-        organizationId: batch.organizationId,
-        kind: "RECALCULATION",
-        trigger: `REVERSE_IMPORT:${batch.id}`,
-        engineVersion: ENGINE_VERSION,
-        requestedBy: actor.userId,
-      },
-    });
-    for (const empId of empIds) {
-      await processEmployeeAttendanceWindow({
-        organizationId: batch.organizationId,
-        employeeId: empId,
-        dateFrom: minYmd,
-        dateTo: maxYmd,
-        calculationRunId: run.id,
-      });
-    }
-    await prisma.calculationRun.update({
-      where: { id: run.id },
-      data: {
-        status: "SUCCEEDED",
-        employeesTotal: empIds.length,
-        employeesDone: empIds.length,
-        completedAt: new Date(),
-      },
-    });
-  }
-
-  await recordAudit({
-    organizationId: batch.organizationId,
-    actorId: actor.userId,
-    action: "manual_import.reverse",
-    entityType: "ImportBatch",
-    entityId: batch.id,
-    after: { reason, recomputedEmployees: empIds.length },
+  const enriched = items.map((b) => {
+    const dev = b.defaultDeviceId ? devMap.get(b.defaultDeviceId) ?? null : null;
+    const sess = b.importSessionGroupId
+      ? sessionMap.get(b.importSessionGroupId) ?? null
+      : null;
+    return {
+      ...b,
+      operationState: mapImportStageToOperationState(b.stage, b.operationState),
+      device: dev,
+      session: sess,
+    };
   });
 
-  return { reversedBatchId: batch.id, recomputedEmployees: empIds.length };
+  return {
+    items: enriched,
+    total,
+    page,
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    sessions,
+    operationLogs: logs,
+  };
 }
 
 // =============================================================================
@@ -1225,6 +2013,34 @@ export async function confirmMultiDeviceImport(
 ) {
   const prisma = getPrisma();
   await authorizeAcquisitionIngestion(prisma, "MANUAL_FILE_IMPORT");
+
+  const sessionId = input.importSessionGroupId ?? crypto.randomUUID();
+  const now = new Date();
+  await prisma.importSession.upsert({
+    where: { id: sessionId },
+    update: {
+      status: "APPLIED",
+      confirmedBy: actor.userId,
+      confirmedAt: now,
+      lastOperationAt: now,
+    },
+    create: {
+      id: sessionId,
+      organizationId: input.organizationId,
+      title: `Multi-Device Import (${input.batchIds.length} files)`,
+      status: "APPLIED",
+      createdBy: actor.userId,
+      confirmedBy: actor.userId,
+      confirmedAt: now,
+      lastOperationAt: now,
+      metadata: { batchIds: input.batchIds },
+    },
+  });
+
+  await prisma.importBatch.updateMany({
+    where: { id: { in: input.batchIds } },
+    data: { importSessionGroupId: sessionId },
+  });
 
   const results: Array<{
     batchId: string;

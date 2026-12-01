@@ -513,10 +513,11 @@ describe("P10 Functional Completion & 17-Stage Legacy Migration Suite (34 Scenar
       page: 2,
       pageSize: 40,
     });
-    expect(page1.scheduledWorkforce.total).toBe(55);
+    // Unified Roster Board (§07): all 57 active employees appear in ONE grid (page 1 = 40, page 2 = 17)
+    expect(page1.scheduledWorkforce.total).toBe(57);
     expect(page1.scheduledWorkforce.rows).toHaveLength(40);
-    expect(page2.scheduledWorkforce.rows).toHaveLength(15);
-    expect(page1.flexibleWorkforce.total).toBe(2);
+    expect(page2.scheduledWorkforce.rows).toHaveLength(17);
+    expect(page1.flexibleWorkforce.total).toBe(0);
 
     // Monthly Roster check (30 days in September)
     const monthly = await getSplitScreenRosterWorkspace(superAdmin, {

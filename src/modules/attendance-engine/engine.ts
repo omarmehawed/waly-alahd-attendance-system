@@ -1,4 +1,5 @@
 import { sha256Hex } from "@/security/crypto";
+import { resolveDailyAttendanceMode } from "@/modules/attendance-engine/daily-mode-resolver";
 import {
   ENGINE_VERSION,
   PolicyConfigSchema,
@@ -951,19 +952,41 @@ export function evaluateAttendanceWindow(
       const isExplicitDayOff = rosterOverride === "DAY_OFF" && !slot.shift;
       const isExplicitFlexDay = rosterOverride === "FLEXIBLE_DAY" && !slot.shift;
       const dow = dayOfWeekForYmd(dateYmd);
+      const isHoliday = Boolean(holiday) || calOverride === "HOLIDAY";
+
+      const legacyFixedPolicyActive =
+        !slot.shift &&
+        !isExplicitDayOff &&
+        !isExplicitFlexDay &&
+        cfg.attendanceType === "FIXED" &&
+        Boolean(cfg.scheduledStartLocal && cfg.scheduledEndLocal);
+
+      // Centralized Daily Attendance Mode Resolver (§01–§03: FLEXIBLE BY DEFAULT!)
+      const dailyMode = resolveDailyAttendanceMode({
+        businessDate: dateYmd,
+        hasApprovedLeave: Boolean(leave),
+        hasExplicitDayOff: isExplicitDayOff,
+        hasPublishedShift: Boolean(slot.shift),
+        legacyFixedPolicyActive,
+      });
+      for (const cMsg of dailyMode.conflicts) {
+        narrative.push(cMsg);
+      }
+
       const isWeekend =
+        dailyMode.effectiveDailyMode !== "FLEXIBLE" &&
         !isExplicitDayOff &&
         !isExplicitFlexDay &&
         (calOverride === "WEEKEND" ||
           (!calOverride && !cfg.workingDays.includes(dow) && !slot.shift));
-      const isHoliday = Boolean(holiday) || calOverride === "HOLIDAY";
 
+      // Only legacy unit tests that explicitly opt into `requireExplicitShiftForRoster: true`
+      // use AWAITING_SHIFT; under the new Flexible-by-Default model, empty cells are FLEXIBLE!
       const requiresExplicitShift =
         !slot.shift &&
         !isExplicitDayOff &&
         !isExplicitFlexDay &&
-        (cfg.requireExplicitShiftForRoster ||
-          input.employee.workMode === "SCHEDULED_ROSTER");
+        Boolean(cfg.requireExplicitShiftForRoster);
 
       if (slot.shift) {
         addProv("SHIFT_VERSION", slot.shift.shiftTemplateVersionId);
@@ -981,12 +1004,11 @@ export function evaluateAttendanceWindow(
         narrative.push(`Explicit roster day off assigned for ${dateYmd}.`);
       } else if (isExplicitFlexDay) {
         requiredSeconds =
-          input.rosterFlexibleRequiredSec?.[dateYmd] ?? cfg.dailyRequiredSeconds;
+          input.rosterFlexibleRequiredSec?.[dateYmd] ?? 0;
         narrative.push(
-          `Explicit flexible workday assigned (${Math.round(requiredSeconds / 60)}m required, no fixed start/end).`,
+          `Explicit flexible workday assigned for ${dateYmd} (no fixed start/end).`,
         );
       } else if (requiresExplicitShift) {
-        // §12 Late Shift Assignment: never invent a scheduled start time or apply arbitrary lateness!
         requiredSeconds = 0;
         narrative.push(
           `Employee requires scheduled shift on ${dateYmd}, but no published roster shift is assigned yet (Awaiting Shift Assignment).`,
@@ -994,10 +1016,9 @@ export function evaluateAttendanceWindow(
       } else if (
         !isWeekend &&
         !isHoliday &&
+        legacyFixedPolicyActive &&
         cfg.scheduledStartLocal &&
-        cfg.scheduledEndLocal &&
-        cfg.attendanceType !== "OPEN" &&
-        cfg.attendanceType !== "FLEXIBLE"
+        cfg.scheduledEndLocal
       ) {
         const sUtc = localDateAndHhMmToUtc(dateYmd, cfg.scheduledStartLocal, cfg.timezone);
         let eUtc = localDateAndHhMmToUtc(dateYmd, cfg.scheduledEndLocal, cfg.timezone);
@@ -1007,8 +1028,12 @@ export function evaluateAttendanceWindow(
         scheduledStartMs = sUtc.getTime();
         scheduledEndMs = eUtc.getTime();
         requiredSeconds = cfg.dailyRequiredSeconds;
-      } else if (!isWeekend && !isHoliday) {
-        requiredSeconds = cfg.dailyRequiredSeconds;
+      } else {
+        // Default: FLEXIBLE BY DEFAULT (§01, §03) — no required daily target, no scheduled start/end!
+        requiredSeconds = 0;
+        narrative.push(
+          `Effective daily mode for ${dateYmd}: ${dailyMode.effectiveDailyMode} (no assigned shift; actual working hours only).`,
+        );
       }
 
       // Candidate punches for this slot (§09 Employee Business Day & Rolling Workday Window)
@@ -1765,6 +1790,9 @@ export function evaluateAttendanceWindow(
           calculationStatus = "PROVISIONAL";
         } else if (isHoliday) {
           attendanceStatus = "HOLIDAY";
+        } else if (dailyMode.effectiveDailyMode === "FLEXIBLE") {
+          // §03 Flexible attendance: valid paired sessions = PRESENT (no scheduled lateness/absence)
+          attendanceStatus = "PRESENT";
         } else if (
           isExplicitDayOff ||
           isWeekend ||
@@ -1978,6 +2006,9 @@ export function evaluateAttendanceWindow(
         resultKey: slot.resultKey,
         rosterAssignmentId: slot.shift?.rosterAssignmentId ?? null,
         shiftCode: slot.shift?.shiftCode ?? null,
+        effectiveDailyMode: dailyMode.effectiveDailyMode,
+        latenessApplicable: dailyMode.latenessApplicable,
+        earlyDepartureApplicable: dailyMode.earlyDepartureApplicable,
         scheduledStartUtc: scheduledStartMs
           ? new Date(scheduledStartMs).toISOString()
           : null,

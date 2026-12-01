@@ -343,8 +343,7 @@ describe("P0 Database Invariants & §18 Early End-to-End Vertical Slice", () => 
     ).length;
     expect(devProvCount).toBe(2);
 
-    // Verify §23.1: 2026-11-11 (Wednesday workday) has 0 punches and coverage is only RECEIVED (not VERIFIED_COMPLETE)
-    // -> MUST be PENDING_DATA (NOT ABSENT)!
+    // Under Flexible-by-Default (§01–§03): an unassigned day with 0 punches is OFF_DAY (NOT ABSENT)
     const day11 = await prisma.attendanceResult.findFirst({
       where: {
         employeeId: emp1.id,
@@ -352,7 +351,7 @@ describe("P0 Database Invariants & §18 Early End-to-End Vertical Slice", () => 
       },
     });
     expect(day11).toBeTruthy();
-    expect(day11!.attendanceStatus).toBe("PENDING_DATA");
-    expect(day11!.calculationStatus).toBe("PROVISIONAL");
+    expect(day11!.attendanceStatus).toBe("OFF_DAY");
+    expect(day11!.effectiveDailyMode).toBe("FLEXIBLE");
   });
 });

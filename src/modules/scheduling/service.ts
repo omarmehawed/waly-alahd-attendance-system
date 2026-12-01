@@ -1054,15 +1054,18 @@ export async function getSplitScreenRosterWorkspace(
       : {}),
   };
 
+  // §07 ONE UNIFIED ROSTER BOARD: Every authorized active employee is accessible
+  // from the same unified grid regardless of historical workMode. Unassigned dates
+  // automatically resolve to FLEXIBLE without requiring placeholder DB rows!
   const scheduledWhere = {
     ...sharedFilter,
-    workMode: "SCHEDULED_ROSTER",
     ...(params.rosterGroupId ? { rosterGroupId: params.rosterGroupId } : {}),
   };
 
+  // Kept for backward-compatible API shape (empty under unified grid)
   const flexibleWhere = {
     ...sharedFilter,
-    workMode: { in: ["FIXED_HOURS", "FLEXIBLE", "OPEN"] },
+    id: { in: [] as string[] },
   };
 
   const fromObj = new Date(`${params.dateFrom}T00:00:00.000Z`);

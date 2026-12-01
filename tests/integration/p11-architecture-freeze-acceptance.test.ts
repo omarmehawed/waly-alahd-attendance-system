@@ -549,7 +549,7 @@ describe("P11 Final Architecture Freeze — 40-Scenario Production Acceptance Su
     expect(flexRes?.workedSeconds).toBe(6 * 3600);
     expect(flexRes?.attendanceStatus).toBe("PRESENT");
 
-    // 2. Verify Nurse on Dec 14 BEFORE shift assignment = AWAITING_SHIFT, PROVISIONAL, 12h worked, 0 fake lateness!
+    // 2. Verify Nurse on Dec 14 BEFORE shift assignment = FLEXIBLE PRESENT, 12h worked, 0 fake lateness!
     const nurseBeforeShift = await prisma.attendanceResult.findFirst({
       where: {
         employeeId: nurse.id,
@@ -558,8 +558,8 @@ describe("P11 Final Architecture Freeze — 40-Scenario Production Acceptance Su
     });
     expect(nurseBeforeShift?.workedSeconds).toBe(12 * 3600);
     expect(nurseBeforeShift?.lateSeconds).toBe(0);
-    expect(nurseBeforeShift?.attendanceStatus).toBe("AWAITING_SHIFT");
-    expect(nurseBeforeShift?.calculationStatus).toBe("PROVISIONAL");
+    expect(nurseBeforeShift?.attendanceStatus).toBe("PRESENT");
+    expect(nurseBeforeShift?.effectiveDailyMode).toBe("FLEXIBLE");
 
     // 3. Save Draft (`publishImmediately: false`) on Dec 14 -> must NOT alter attendance yet (§15)!
     await executeRosterCellEditorAction(adminActor, {
@@ -575,13 +575,14 @@ describe("P11 Final Architecture Freeze — 40-Scenario Production Acceptance Su
       mode: "REPLACE",
       publishImmediately: false,
     });
-    const stillAwaiting = await prisma.attendanceResult.findFirst({
+    const stillFlexible = await prisma.attendanceResult.findFirst({
       where: {
         employeeId: nurse.id,
         businessDate: new Date("2026-12-14T00:00:00Z"),
       },
     });
-    expect(stillAwaiting?.attendanceStatus).toBe("AWAITING_SHIFT");
+    expect(stillFlexible?.effectiveDailyMode).toBe("FLEXIBLE");
+    expect(stillFlexible?.lateSeconds).toBe(0);
 
     // 4. Now click `Save and Apply` (`publishImmediately: true`) for 13:00->01:00 on Dec 14 AND 24h shift on Dec 16!
     await executeRosterCellEditorAction(adminActor, {

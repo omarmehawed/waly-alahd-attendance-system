@@ -1308,6 +1308,11 @@ export function SplitScreenRosterBoard({
                             }`}
                           >
                             <div className="space-y-1">
+                              {items.length === 0 && (
+                                <div className="px-1.5 py-0.5 rounded text-[11px] font-medium text-slate-400 bg-slate-50 border border-slate-100 text-center">
+                                  {isAr ? "دوام مرن" : "Flexible"}
+                                </div>
+                              )}
                               {items.map((it) => {
                                 const tplColor =
                                   (it.shiftCode
@@ -1420,9 +1425,8 @@ export function SplitScreenRosterBoard({
         )}
       </DataCard>
 
-      {/* =================================================================== */}
-      {/* SECTION B: FLEXIBLE & OPEN ATTENDANCE WORKFORCE (§05)               */}
-      {/* =================================================================== */}
+      {/* Unified Roster Board (§07): Section B hidden when unified grid holds all employees */}
+      {flexibleRows.length > 0 && (
       <DataCard
         title={`${t("sectionBFlexibleTitle")} (${formatNumber(flexibleTotal)})`}
       >
@@ -1517,6 +1521,7 @@ export function SplitScreenRosterBoard({
           </div>
         )}
       </DataCard>
+      )}
 
       {/* =================================================================== */}
       {/* COMPLETE ROSTER CELL EDITOR MODAL (§06 & §15 Save & Apply vs Draft) */}
