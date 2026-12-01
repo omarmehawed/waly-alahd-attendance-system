@@ -1,9 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+} from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import {
   PageHeader,
   DataCard,
@@ -11,13 +18,15 @@ import {
   Button,
   StatusBadge,
   Tabs,
+  FormField,
+  Input,
   Select,
   DateRangePicker,
   Skeleton,
   EmptyState,
   formatSecondsHm,
 } from "@/components/ui/enterprise";
-import { Drawer, RowActionsMenu } from "@/components/ui/overlays";
+import { Drawer, Modal, RowActionsMenu } from "@/components/ui/overlays";
 import { DataTable, type DataColumn } from "@/components/ui/data-table";
 import { useToast } from "@/components/ui/toast";
 import { useEnumTranslator } from "@/i18n/enums";
@@ -38,22 +47,60 @@ interface DailyRow {
   lateSeconds: number;
   earlyDepartureSeconds: number;
   overtimeSeconds: number;
+  approvedOvertimeSeconds?: number;
   missingSeconds: number;
   attendanceStatus: string;
   calculationStatus: string;
   completeness: string;
   approvalState: string;
   lockState: string;
-  explanation: { narrative?: string[] };
+  sources?: string[];
+  explanation: { narrative?: string[]; postShiftSeconds?: number };
   provenance: Array<{ kind: string; refId: string }>;
   employee?: {
     id?: string;
     employeeCode: string;
     fullName: string;
     fullNameAr: string | null;
+    workMode?: string;
   } | null;
   branch?: { code: string; nameAr: string; nameEn?: string } | null;
   department?: { code: string; nameAr: string; nameEn?: string } | null;
+}
+
+interface LegacySnapshotRow {
+  id: string;
+  employeeId: string | null;
+  businessDate: string;
+  originalCheckIn: string | null;
+  originalCheckOut: string | null;
+  originalWorkedSeconds: number;
+  originalOvertimeSeconds: number;
+  originalLateSeconds: number;
+  originalStatus: string;
+  legacySourceTable: string;
+}
+
+interface RawTxRow {
+  id: string;
+  occurredAt: string;
+  originalTimestamp: string;
+  devicePin: string;
+  sourceKind: string;
+  rawStatus: string | null;
+  processingStatus: string;
+  employee?: {
+    id: string;
+    employeeCode: string;
+    fullName: string;
+    fullNameAr: string | null;
+  } | null;
+  device?: {
+    id: string;
+    code: string;
+    name: string;
+    mode: string;
+  } | null;
 }
 
 interface MatrixRow {
@@ -94,6 +141,7 @@ const CELL_SHORT: Record<string, { code: string; cls: string }> = {
   HALF_DAY: { code: "HD", cls: "bg-amber-100 text-amber-900" },
   ABSENT: { code: "A", cls: "bg-rose-100 text-rose-900 font-bold" },
   INCOMPLETE: { code: "INC", cls: "bg-rose-50 text-rose-800" },
+  AWAITING_SHIFT: { code: "AS", cls: "bg-indigo-100 text-indigo-900 font-semibold" },
   PENDING_DATA: { code: "PD", cls: "bg-sky-100 text-sky-900" },
   ON_LEAVE: { code: "LV", cls: "bg-sky-50 text-sky-800" },
   HOLIDAY: { code: "H", cls: "bg-purple-50 text-purple-800" },
@@ -101,7 +149,23 @@ const CELL_SHORT: Record<string, { code: string; cls: string }> = {
   OFF_DAY: { code: "-", cls: "bg-slate-50 text-slate-400" },
 };
 
+function formatCairoYmd(iso: string | null): string | null {
+  if (!iso) return null;
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Cairo",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
 function AttendanceWorkspace() {
+  const locale = useLocale();
+  const isAr = locale === "ar";
   const t = useTranslations("attendance");
   const ta = useTranslations("app");
   const tc = useTranslations("common");
@@ -111,7 +175,8 @@ function AttendanceWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  const activeTab = searchParams.get("tab") ?? "daily";
+  const rawTab = searchParams.get("tab") ?? "daily";
+  const activeTab = rawTab === "sessions" ? "transactions" : rawTab;
   const setTab = (next: string) => {
     const p = new URLSearchParams(searchParams.toString());
     p.set("tab", next);
@@ -130,9 +195,33 @@ function AttendanceWorkspace() {
 
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState<DailyRow[]>([]);
+  const [legacySnapshots, setLegacySnapshots] = useState<LegacySnapshotRow[]>(
+    [],
+  );
   const [matrix, setMatrix] = useState<MatrixRow[]>([]);
-  const [sessions, setSessions] = useState<Array<Record<string, unknown>>>([]);
+  const [transactions, setTransactions] = useState<RawTxRow[]>([]);
+  const [reviewRows, setReviewRows] = useState<DailyRow[]>([]);
   const [explainRow, setExplainRow] = useState<DailyRow | null>(null);
+
+  // §20 Inline Authorized Attendance Correction Modal directly on Attendance page
+  const [correctionModal, setCorrectionModal] = useState<{
+    organizationId: string;
+    employeeId: string;
+    employeeLabel: string;
+    businessDate: string;
+    kind:
+      | "MANUAL_CHECK_OUT"
+      | "MANUAL_CHECK_IN"
+      | "MANUAL_SESSION"
+      | "APPROVED_OVERTIME";
+    checkInDate: string;
+    checkInTime: string;
+    checkOutDate: string;
+    checkOutTime: string;
+    overtimeHours: string;
+    reason: string;
+  } | null>(null);
+  const [submittingCorrection, setSubmittingCorrection] = useState(false);
 
   const monthDays = useMemo(() => {
     const [y, m] = yearMonth.split("-").map(Number);
@@ -153,11 +242,16 @@ function AttendanceWorkspace() {
           `/api/v1/attendance?mode=monthly_matrix&dateFrom=${from}&dateTo=${to}`,
         ).then((r) => r.json());
         if (res.ok) setMatrix(res.data.matrix ?? []);
-      } else if (activeTab === "sessions") {
+      } else if (activeTab === "transactions") {
         const res = await fetch(
-          `/api/v1/attendance?mode=sessions&dateFrom=${dateFrom}&dateTo=${dateTo}`,
+          `/api/v1/attendance?mode=transactions&dateFrom=${dateFrom}&dateTo=${dateTo}`,
         ).then((r) => r.json());
-        if (res.ok) setSessions(res.data.sessions ?? []);
+        if (res.ok) setTransactions(res.data.transactions ?? []);
+      } else if (activeTab === "review") {
+        const res = await fetch(
+          `/api/v1/attendance?mode=review_queue&dateFrom=${dateFrom}&dateTo=${dateTo}`,
+        ).then((r) => r.json());
+        if (res.ok) setReviewRows(res.data.rows ?? []);
       } else {
         const qs = new URLSearchParams({
           mode: "daily",
@@ -171,6 +265,7 @@ function AttendanceWorkspace() {
         if (res.ok) {
           const loaded: DailyRow[] = res.data.rows ?? [];
           setRows(loaded);
+          setLegacySnapshots(res.data.legacySnapshots ?? []);
           if (!selectedEmployeeId && loaded[0]?.employeeId) {
             setSelectedEmployeeId(loaded[0].employeeId);
           }
@@ -179,64 +274,19 @@ function AttendanceWorkspace() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, dateFrom, dateTo, statusFilter, yearMonth, monthDays, selectedEmployeeId]);
+  }, [
+    activeTab,
+    dateFrom,
+    dateTo,
+    statusFilter,
+    yearMonth,
+    monthDays,
+    selectedEmployeeId,
+  ]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
-
-  // Weekly / Multi-day aggregated summary per employee
-  const weeklySummaries = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        employeeId: string;
-        employeeCode: string;
-        name: string;
-        daysCount: number;
-        presentCount: number;
-        absentCount: number;
-        pendingCount: number;
-        workedSeconds: number;
-        requiredSeconds: number;
-        lateSeconds: number;
-        overtimeSeconds: number;
-      }
-    >();
-    for (const r of rows) {
-      const existing = map.get(r.employeeId) ?? {
-        employeeId: r.employeeId,
-        employeeCode: r.employee?.employeeCode ?? "—",
-        name: localizedName(r.employee?.fullNameAr, r.employee?.fullName),
-        daysCount: 0,
-        presentCount: 0,
-        absentCount: 0,
-        pendingCount: 0,
-        workedSeconds: 0,
-        requiredSeconds: 0,
-        lateSeconds: 0,
-        overtimeSeconds: 0,
-      };
-      existing.daysCount += 1;
-      if (
-        ["PRESENT", "LATE", "EARLY_DEPARTURE", "LATE_AND_EARLY"].includes(
-          r.attendanceStatus,
-        )
-      ) {
-        existing.presentCount += 1;
-      } else if (r.attendanceStatus === "ABSENT") {
-        existing.absentCount += 1;
-      } else if (r.attendanceStatus === "PENDING_DATA") {
-        existing.pendingCount += 1;
-      }
-      existing.workedSeconds += r.workedSeconds;
-      existing.requiredSeconds += r.requiredSeconds;
-      existing.lateSeconds += r.lateSeconds;
-      existing.overtimeSeconds += r.overtimeSeconds;
-      map.set(r.employeeId, existing);
-    }
-    return Array.from(map.values());
-  }, [rows, localizedName]);
 
   const distinctEmployees = useMemo(() => {
     const seen = new Map<string, { id: string; label: string }>();
@@ -255,6 +305,122 @@ function AttendanceWorkspace() {
     () => rows.filter((r) => r.employeeId === selectedEmployeeId),
     [rows, selectedEmployeeId],
   );
+
+  const statementLegacyRows = useMemo(
+    () => legacySnapshots.filter((s) => s.employeeId === selectedEmployeeId),
+    [legacySnapshots, selectedEmployeeId],
+  );
+
+  function openCorrectionForRow(r: DailyRow) {
+    setCorrectionModal({
+      organizationId: r.organizationId,
+      employeeId: r.employeeId,
+      employeeLabel: `${r.employee?.employeeCode ?? ""} — ${localizedName(r.employee?.fullNameAr, r.employee?.fullName)}`,
+      businessDate: r.businessDateYmd,
+      kind:
+        r.actualFirstIn && !r.actualLastOut
+          ? "MANUAL_CHECK_OUT"
+          : !r.actualFirstIn && r.actualLastOut
+            ? "MANUAL_CHECK_IN"
+            : "MANUAL_SESSION",
+      checkInDate: r.businessDateYmd,
+      checkInTime: "08:00",
+      checkOutDate: r.businessDateYmd,
+      checkOutTime: "16:00",
+      overtimeHours: "2",
+      reason: "",
+    });
+  }
+
+  async function submitInlineCorrection(e: FormEvent) {
+    e.preventDefault();
+    if (!correctionModal || correctionModal.reason.trim().length < 3) return;
+    setSubmittingCorrection(true);
+    try {
+      const toCairoIso = (d: string, hm: string) => `${d}T${hm}:00+02:00`;
+      const proposedValue: Record<string, unknown> =
+        correctionModal.kind === "MANUAL_CHECK_IN"
+          ? {
+              occurredAtUtc: new Date(
+                toCairoIso(
+                  correctionModal.checkInDate,
+                  correctionModal.checkInTime,
+                ),
+              ).toISOString(),
+            }
+          : correctionModal.kind === "MANUAL_CHECK_OUT"
+            ? {
+                occurredAtUtc: new Date(
+                  toCairoIso(
+                    correctionModal.checkOutDate,
+                    correctionModal.checkOutTime,
+                  ),
+                ).toISOString(),
+              }
+            : correctionModal.kind === "MANUAL_SESSION"
+              ? {
+                  startAtUtc: new Date(
+                    toCairoIso(
+                      correctionModal.checkInDate,
+                      correctionModal.checkInTime,
+                    ),
+                  ).toISOString(),
+                  endAtUtc: new Date(
+                    toCairoIso(
+                      correctionModal.checkOutDate,
+                      correctionModal.checkOutTime,
+                    ),
+                  ).toISOString(),
+                }
+              : {
+                  seconds: Math.round(
+                    Number(correctionModal.overtimeHours || 0) * 3600,
+                  ),
+                };
+
+      const res = await fetch("/api/v1/exceptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "DIRECT_CORRECTION",
+          data: {
+            organizationId: correctionModal.organizationId,
+            employeeId: correctionModal.employeeId,
+            businessDate: correctionModal.businessDate,
+            kind: correctionModal.kind,
+            proposedValue,
+            reason: correctionModal.reason.trim(),
+            resolveOpenExceptionsForDay: true,
+          },
+        }),
+      }).then((x) => x.json());
+
+      if (!res.ok) {
+        toast("error", res.error?.message ?? tc("operationFailed"));
+        return;
+      }
+
+      if (res.data?.lockedPeriodProtected) {
+        toast(
+          "info",
+          isAr
+            ? "الفترة مقفلة — تم تسجيل طلب تعديل ما بعد الإقفال للمراجعة دون المساس بالنتيجة المقفلة"
+            : "Period is locked — created a post-lock adjustment request without altering locked results",
+        );
+      } else {
+        toast(
+          "success",
+          isAr
+            ? "تم تطبيق التصحيح وإعادة احتساب حضور اليوم تلقائياً"
+            : "Correction applied and attendance recalculated automatically",
+        );
+      }
+      setCorrectionModal(null);
+      await loadData();
+    } finally {
+      setSubmittingCorrection(false);
+    }
+  }
 
   async function recalculateSingle(r: DailyRow) {
     const res = await fetch("/api/v1/attendance", {
@@ -278,26 +444,27 @@ function AttendanceWorkspace() {
 
   function exportCsv() {
     const header =
-      "Date,Code,Employee,Shift,Worked,Required,Late,Early,Overtime,Status,Calculation,Coverage,Approval,Lock\n";
+      "BusinessDate,Code,Employee,Department,WorkMode,Shift,CheckIn,CheckOut,Worked,Required,Late,Early,ApprovedOvertime,Status,Coverage\n";
     const lines = rows.map((r) =>
       [
         r.businessDateYmd,
         r.employee?.employeeCode ?? "",
         `"${localizedName(r.employee?.fullNameAr, r.employee?.fullName)}"`,
+        `"${localizedName(r.department?.nameAr, r.department?.nameEn)}"`,
+        r.employee?.workMode ?? "",
         r.shiftCode ?? "",
+        r.actualFirstIn ?? "",
+        r.actualLastOut ?? "",
         formatSecondsHm(r.workedSeconds),
         formatSecondsHm(r.requiredSeconds),
         formatSecondsHm(r.lateSeconds),
         formatSecondsHm(r.earlyDepartureSeconds),
-        formatSecondsHm(r.overtimeSeconds),
+        formatSecondsHm(r.approvedOvertimeSeconds ?? r.overtimeSeconds),
         r.attendanceStatus,
-        r.calculationStatus,
         r.completeness,
-        r.approvalState,
-        r.lockState,
       ].join(","),
     );
-    const blob = new Blob([header + lines.join("\n")], {
+    const blob = new Blob(["\uFEFF" + header + lines.join("\n")], {
       type: "text/csv;charset=utf-8",
     });
     const url = URL.createObjectURL(blob);
@@ -311,7 +478,7 @@ function AttendanceWorkspace() {
   const dailyColumns: DataColumn<DailyRow>[] = [
     {
       key: "date",
-      header: tc("date"),
+      header: isAr ? "يوم العمل" : "Business Date",
       sortable: true,
       sortValue: (r) => r.businessDateYmd,
       render: (r) => (
@@ -337,19 +504,29 @@ function AttendanceWorkspace() {
           <div className="text-xs font-medium text-slate-900">
             {localizedName(r.employee?.fullNameAr, r.employee?.fullName)}
           </div>
+          {r.department && (
+            <div className="text-[11px] text-slate-500">
+              {localizedName(r.department.nameAr, r.department.nameEn)}
+            </div>
+          )}
         </div>
       ),
     },
     {
-      key: "shift",
-      header: t("scheduledShift"),
+      key: "modeAndShift",
+      header: isAr ? "نظام العمل والوردية" : "Mode & Shift",
       render: (r) => (
-        <div className="font-mono text-xs">
-          <div className="font-semibold text-slate-800">
+        <div className="space-y-1 text-xs">
+          {r.employee?.workMode && (
+            <div>
+              <StatusBadge value={r.employee.workMode} />
+            </div>
+          )}
+          <div className="font-mono font-semibold text-slate-800">
             {r.shiftCode ?? "—"}
           </div>
           {r.scheduledStart && r.scheduledEnd && (
-            <div className="text-[11px] text-slate-500">
+            <div className="font-mono text-[11px] text-slate-500">
               {formatDateTime(r.scheduledStart, { dateStyle: undefined })} →{" "}
               {formatDateTime(r.scheduledEnd, { dateStyle: undefined })}
             </div>
@@ -359,18 +536,45 @@ function AttendanceWorkspace() {
     },
     {
       key: "inOut",
-      header: t("actualInOut"),
-      render: (r) => (
-        <span className="font-mono text-xs">
-          {r.actualFirstIn
-            ? formatDateTime(r.actualFirstIn, { dateStyle: undefined })
-            : "—"}{" "}
-          →{" "}
-          {r.actualLastOut
-            ? formatDateTime(r.actualLastOut, { dateStyle: undefined })
-            : "—"}
-        </span>
-      ),
+      header: isAr ? "الدخول والخروج الفعلي" : "Actual Check-In & Check-Out",
+      render: (r) => {
+        const inDay = formatCairoYmd(r.actualFirstIn);
+        const outDay = formatCairoYmd(r.actualLastOut);
+        const crossesMidnight = Boolean(inDay && outDay && inDay !== outDay);
+        return (
+          <div className="space-y-0.5 text-xs">
+            <div>
+              <span className="text-slate-500">
+                {isAr ? "دخول: " : "In: "}
+              </span>
+              <span className="font-mono font-medium text-slate-900">
+                {r.actualFirstIn
+                  ? crossesMidnight || inDay !== r.businessDateYmd
+                    ? `${inDay} — ${formatDateTime(r.actualFirstIn, { dateStyle: undefined })}`
+                    : formatDateTime(r.actualFirstIn, { dateStyle: undefined })
+                  : "—"}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-slate-500">
+                {isAr ? "خروج: " : "Out: "}
+              </span>
+              <span className="font-mono font-medium text-slate-900">
+                {r.actualLastOut
+                  ? crossesMidnight || outDay !== r.businessDateYmd
+                    ? `${outDay} — ${formatDateTime(r.actualLastOut, { dateStyle: undefined })}`
+                    : formatDateTime(r.actualLastOut, { dateStyle: undefined })
+                  : "—"}
+              </span>
+              {crossesMidnight && (
+                <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 border border-indigo-200">
+                  {isAr ? "+1 يوم (عبر منتصف الليل)" : "+1d Cross-Midnight"}
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      },
     },
     {
       key: "worked",
@@ -384,12 +588,19 @@ function AttendanceWorkspace() {
     },
     {
       key: "variances",
-      header: `${t("lateness")} / ${t("overtime")}`,
+      header: isAr
+        ? "تأخير / انصراف مبكر / إضافي"
+        : "Late / Early / Overtime",
       render: (r) => (
-        <span className="font-mono text-xs">
-          {formatSecondsHm(r.lateSeconds)} /{" "}
-          {formatSecondsHm(r.overtimeSeconds)}
-        </span>
+        <div className="font-mono text-xs space-y-0.5">
+          <div>
+            {formatSecondsHm(r.lateSeconds)} /{" "}
+            {formatSecondsHm(r.earlyDepartureSeconds)}
+          </div>
+          <div className="text-emerald-700 font-semibold">
+            +{formatSecondsHm(r.approvedOvertimeSeconds ?? r.overtimeSeconds)}
+          </div>
+        </div>
       ),
     },
     {
@@ -408,30 +619,36 @@ function AttendanceWorkspace() {
       header: tc("actions"),
       align: "end",
       render: (r) => (
-        <RowActionsMenu
-          items={[
-            {
-              key: "explain",
-              label: t("explainCalculation"),
-              onClick: () => setExplainRow(r),
-            },
-            {
-              key: "recalc",
-              label: t("recalculateDay"),
-              disabledReason:
-                r.lockState === "LOCKED" ? translateStatus("LOCKED") : null,
-              onClick: () => void recalculateSingle(r),
-            },
-            {
-              key: "correct",
-              label: t("addManualPunch"),
-              onClick: () =>
-                router.push(
-                  `/processing/exceptions?tab=manualCorrections&employeeId=${r.employeeId}&date=${r.businessDateYmd}`,
-                ),
-            },
-          ]}
-        />
+        <div className="flex items-center justify-end gap-1">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => openCorrectionForRow(r)}
+          >
+            {isAr ? "تصحيح" : "Correct"}
+          </Button>
+          <RowActionsMenu
+            items={[
+              {
+                key: "explain",
+                label: t("explainCalculation"),
+                onClick: () => setExplainRow(r),
+              },
+              {
+                key: "recalc",
+                label: t("recalculateDay"),
+                disabledReason:
+                  r.lockState === "LOCKED" ? translateStatus("LOCKED") : null,
+                onClick: () => void recalculateSingle(r),
+              },
+              {
+                key: "roster",
+                label: isAr ? "تعيين وردية في الجدول" : "Open in Roster",
+                onClick: () => router.push("/workforce/shifts"),
+              },
+            ]}
+          />
+        </div>
       ),
     },
   ];
@@ -443,12 +660,6 @@ function AttendanceWorkspace() {
         subtitle={t("subtitle")}
         actions={
           <>
-            <Link
-              href="/processing/exceptions?tab=manualCorrections"
-              className="inline-flex h-9 items-center rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-            >
-              {t("addManualPunch")}
-            </Link>
             <Button variant="secondary" onClick={exportCsv}>
               {tc("exportCsv")}
             </Button>
@@ -464,14 +675,17 @@ function AttendanceWorkspace() {
         onChange={setTab}
         items={[
           { key: "daily", label: t("tabs.daily"), badge: rows.length },
-          {
-            key: "weekly",
-            label: t("tabs.weekly"),
-            badge: weeklySummaries.length,
-          },
           { key: "monthly", label: t("tabs.monthly") },
           { key: "statements", label: t("tabs.statements") },
-          { key: "sessions", label: t("tabs.sessions") },
+          {
+            key: "transactions",
+            label: isAr ? "حركات البصمة" : "Attendance Transactions",
+          },
+          {
+            key: "review",
+            label: isAr ? "سجلات تحتاج مراجعة" : "Records Requiring Review",
+            badge: reviewRows.length || undefined,
+          },
         ]}
       />
 
@@ -488,16 +702,17 @@ function AttendanceWorkspace() {
               <Select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="w-44"
+                className="w-48"
               >
                 <option value="">{tc("all")}</option>
                 {[
                   "PRESENT",
                   "LATE",
                   "EARLY_DEPARTURE",
-                  "ABSENT",
+                  "AWAITING_SHIFT",
                   "INCOMPLETE",
                   "PENDING_DATA",
+                  "ABSENT",
                   "ON_LEAVE",
                   "HOLIDAY",
                 ].map((s) => (
@@ -543,81 +758,6 @@ function AttendanceWorkspace() {
             }
           />
         </DataCard>
-      ) : activeTab === "weekly" ? (
-        <DataCard title={t("tabs.weekly")}>
-          <DataTable
-            data={weeklySummaries}
-            rowKey={(w) => w.employeeId}
-            searchFn={(w, q) =>
-              w.employeeCode.toLowerCase().includes(q) ||
-              w.name.toLowerCase().includes(q)
-            }
-            columns={[
-              {
-                key: "code",
-                header: tc("code"),
-                render: (w) => (
-                  <span className="font-mono font-bold">{w.employeeCode}</span>
-                ),
-              },
-              {
-                key: "name",
-                header: tc("name"),
-                render: (w) => (
-                  <span className="font-medium text-slate-900">{w.name}</span>
-                ),
-              },
-              {
-                key: "present",
-                header: translateStatus("PRESENT"),
-                align: "end",
-                render: (w) => (
-                  <span className="font-mono">{w.presentCount}</span>
-                ),
-              },
-              {
-                key: "absent",
-                header: translateStatus("ABSENT"),
-                align: "end",
-                render: (w) => (
-                  <span className="font-mono text-rose-700 font-semibold">
-                    {w.absentCount}
-                  </span>
-                ),
-              },
-              {
-                key: "pending",
-                header: translateStatus("PENDING_DATA"),
-                align: "end",
-                render: (w) => (
-                  <span className="font-mono text-sky-700">
-                    {w.pendingCount}
-                  </span>
-                ),
-              },
-              {
-                key: "worked",
-                header: t("workedHours"),
-                align: "end",
-                render: (w) => (
-                  <span className="font-mono font-semibold">
-                    {formatSecondsHm(w.workedSeconds)}
-                  </span>
-                ),
-              },
-              {
-                key: "overtime",
-                header: t("overtime"),
-                align: "end",
-                render: (w) => (
-                  <span className="font-mono">
-                    {formatSecondsHm(w.overtimeSeconds)}
-                  </span>
-                ),
-              },
-            ]}
-          />
-        </DataCard>
       ) : activeTab === "monthly" ? (
         <DataCard
           title={`${t("tabs.monthly")} (${yearMonth})`}
@@ -633,9 +773,10 @@ function AttendanceWorkspace() {
           <div className="mb-4 flex flex-wrap gap-2 text-xs">
             <StatusBadge value="PRESENT" />
             <StatusBadge value="LATE" />
-            <StatusBadge value="ABSENT" />
-            <StatusBadge value="PENDING_DATA" />
+            <StatusBadge value="AWAITING_SHIFT" />
             <StatusBadge value="INCOMPLETE" />
+            <StatusBadge value="PENDING_DATA" />
+            <StatusBadge value="ABSENT" />
             <StatusBadge value="ON_LEAVE" />
           </div>
 
@@ -710,7 +851,8 @@ function AttendanceWorkspace() {
         </DataCard>
       ) : activeTab === "statements" ? (
         <DataCard title={t("tabs.statements")}>
-          {!selectedEmployeeId || statementRows.length === 0 ? (
+          {!selectedEmployeeId ||
+          (statementRows.length === 0 && statementLegacyRows.length === 0) ? (
             <EmptyState title={t("selectEmployeeForStatement")} />
           ) : (
             <div className="space-y-5">
@@ -737,21 +879,33 @@ function AttendanceWorkspace() {
                 <StatCard
                   label={t("workedHours")}
                   value={formatSecondsHm(
-                    statementRows.reduce((a, r) => a + r.workedSeconds, 0),
+                    statementRows.reduce((a, r) => a + r.workedSeconds, 0) +
+                      statementLegacyRows.reduce(
+                        (a, s) => a + s.originalWorkedSeconds,
+                        0,
+                      ),
                   )}
                   tone="emerald"
                 />
                 <StatCard
                   label={t("overtime")}
                   value={formatSecondsHm(
-                    statementRows.reduce((a, r) => a + r.overtimeSeconds, 0),
+                    statementRows.reduce((a, r) => a + r.overtimeSeconds, 0) +
+                      statementLegacyRows.reduce(
+                        (a, s) => a + s.originalOvertimeSeconds,
+                        0,
+                      ),
                   )}
                   tone="sky"
                 />
                 <StatCard
                   label={t("lateness")}
                   value={formatSecondsHm(
-                    statementRows.reduce((a, r) => a + r.lateSeconds, 0),
+                    statementRows.reduce((a, r) => a + r.lateSeconds, 0) +
+                      statementLegacyRows.reduce(
+                        (a, s) => a + s.originalLateSeconds,
+                        0,
+                      ),
                   )}
                   tone="amber"
                 />
@@ -770,57 +924,343 @@ function AttendanceWorkspace() {
                 columns={dailyColumns.filter((c) => c.key !== "employee")}
                 rowKey={(r) => r.id}
               />
+
+              {/* §17 Historical Legacy Attendance Archive in Employee Statement */}
+              {statementLegacyRows.length > 0 && (
+                <div className="space-y-2 border-t border-slate-200 pt-4">
+                  <h3 className="text-sm font-bold text-slate-800">
+                    {isAr
+                      ? "سجلات الأرشيف التاريخي المرحّل (قبل 1 ديسمبر 2026)"
+                      : "Preserved Historical Legacy Attendance Snapshots"}
+                  </h3>
+                  <DataTable
+                    data={statementLegacyRows}
+                    rowKey={(s) => s.id}
+                    columns={[
+                      {
+                        key: "date",
+                        header: tc("date"),
+                        render: (s) => (
+                          <span className="font-mono text-xs">
+                            {String(s.businessDate).slice(0, 10)}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: "inOut",
+                        header: t("actualInOut"),
+                        render: (s) => (
+                          <span className="font-mono text-xs">
+                            {s.originalCheckIn
+                              ? formatDateTime(s.originalCheckIn)
+                              : "—"}{" "}
+                            →{" "}
+                            {s.originalCheckOut
+                              ? formatDateTime(s.originalCheckOut)
+                              : "—"}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: "worked",
+                        header: t("workedHours"),
+                        render: (s) => (
+                          <span className="font-mono text-xs font-semibold">
+                            {formatSecondsHm(s.originalWorkedSeconds)}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: "status",
+                        header: tc("status"),
+                        render: (s) => (
+                          <span className="text-xs font-medium">
+                            {s.originalStatus} ({s.legacySourceTable})
+                          </span>
+                        ),
+                      },
+                    ]}
+                  />
+                </div>
+              )}
             </div>
           )}
         </DataCard>
-      ) : (
-        <DataCard title={t("tabs.sessions")}>
+      ) : activeTab === "transactions" ? (
+        <DataCard
+          title={
+            isAr ? "حركات البصمة الخام المستلمة" : "Raw Attendance Transactions"
+          }
+        >
           <DataTable
-            data={sessions}
-            rowKey={(s) => String(s.id)}
+            data={transactions}
+            rowKey={(tx) => tx.id}
             columns={[
-              {
-                key: "date",
-                header: tc("date"),
-                render: (s) => (
-                  <span className="font-mono text-xs">
-                    {String(s.businessDate).slice(0, 10)}
-                  </span>
-                ),
-              },
-              {
-                key: "kind",
-                header: tc("status"),
-                render: (s) => <StatusBadge value={String(s.kind)} />,
-              },
               {
                 key: "time",
                 header: tc("time"),
-                render: (s) => (
-                  <span className="font-mono text-xs">
-                    {formatDateTime(s.startAt as string | null)} →{" "}
-                    {formatDateTime(s.endAt as string | null)}
+                render: (tx) => (
+                  <span className="font-mono text-xs font-semibold">
+                    {formatDateTime(tx.occurredAt)}
                   </span>
                 ),
               },
               {
-                key: "dur",
-                header: t("workedHours"),
-                render: (s) => (
-                  <span className="font-mono font-semibold">
-                    {formatSecondsHm(Number(s.durationSeconds ?? 0))}
-                  </span>
-                ),
+                key: "employee",
+                header: tc("name"),
+                render: (tx) =>
+                  tx.employee ? (
+                    <span className="text-xs font-medium">
+                      <span className="font-mono font-bold">
+                        {tx.employee.employeeCode}
+                      </span>{" "}
+                      —{" "}
+                      {localizedName(
+                        tx.employee.fullNameAr,
+                        tx.employee.fullName,
+                      )}
+                    </span>
+                  ) : (
+                    <span className="font-mono text-xs text-amber-700">
+                      PIN: {tx.devicePin}
+                    </span>
+                  ),
+              },
+              {
+                key: "device",
+                header: isAr ? "الجهاز والاتجاه" : "Device & Direction",
+                render: (tx) =>
+                  tx.device ? (
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <span className="font-mono font-semibold">
+                        {tx.device.code}
+                      </span>
+                      <span>{tx.device.name}</span>
+                      <StatusBadge value={tx.device.mode} />
+                    </div>
+                  ) : (
+                    <span className="text-xs text-slate-400">—</span>
+                  ),
+              },
+              {
+                key: "source",
+                header: isAr ? "مصدر الاستلام" : "Acquisition Method",
+                render: (tx) => <StatusBadge value={tx.sourceKind} />,
               },
               {
                 key: "status",
                 header: tc("status"),
-                render: (s) => <StatusBadge value={String(s.status)} />,
+                render: (tx) => <StatusBadge value={tx.processingStatus} />,
               },
             ]}
           />
         </DataCard>
+      ) : (
+        <DataCard
+          title={
+            isAr
+              ? "السجلات التي تتطلب مراجعة أو استكمال (بصمة ناقصة / بانتظار الوردية)"
+              : "Records Requiring Review (Missing Punches / Awaiting Shift / Partial Coverage)"
+          }
+        >
+          <DataTable
+            data={reviewRows}
+            columns={dailyColumns}
+            rowKey={(r) => r.id}
+            emptyTitle={
+              isAr
+                ? "لا توجد سجلات معلقة تتطلب مراجعة في هذه الفترة"
+                : "No attendance records require review in this period"
+            }
+          />
+        </DataCard>
       )}
+
+      {/* §20 Inline Authorized Attendance Correction Modal */}
+      <Modal
+        open={Boolean(correctionModal)}
+        onClose={() => setCorrectionModal(null)}
+        title={
+          isAr
+            ? "تصحيح سجل الحضور مباشرة (مع سجل تدقيق وإعادة احتساب فورية)"
+            : "Authorized Attendance Correction (Audited & Auto-Recalculated)"
+        }
+        loading={submittingCorrection}
+        onSubmit={submitInlineCorrection}
+      >
+        {correctionModal && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+              <div className="font-semibold text-slate-900">
+                {correctionModal.employeeLabel}
+              </div>
+              <div className="font-mono text-slate-600">
+                {isAr ? "يوم العمل: " : "Business Date: "}
+                {correctionModal.businessDate}
+              </div>
+            </div>
+
+            <FormField
+              label={isAr ? "نوع التصحيح" : "Correction Type"}
+              required
+            >
+              <Select
+                value={correctionModal.kind}
+                onChange={(e) =>
+                  setCorrectionModal({
+                    ...correctionModal,
+                    kind: e.target.value as
+                      | "MANUAL_CHECK_OUT"
+                      | "MANUAL_CHECK_IN"
+                      | "MANUAL_SESSION"
+                      | "APPROVED_OVERTIME",
+                  })
+                }
+              >
+                <option value="MANUAL_CHECK_OUT">
+                  {isAr
+                    ? "إضافة بصمة انصراف ناقصة"
+                    : "Add Missing Check-Out"}
+                </option>
+                <option value="MANUAL_CHECK_IN">
+                  {isAr ? "إضافة بصمة حضور ناقصة" : "Add Missing Check-In"}
+                </option>
+                <option value="MANUAL_SESSION">
+                  {isAr
+                    ? "إضافة جلسة عمل كاملة (دخول وخروج — يدعم عبور منتصف الليل)"
+                    : "Add Complete Work Session (Check-In & Check-Out)"}
+                </option>
+                <option value="APPROVED_OVERTIME">
+                  {isAr ? "اعتماد ساعات إضافية" : "Approve Overtime Hours"}
+                </option>
+              </Select>
+            </FormField>
+
+            {(correctionModal.kind === "MANUAL_CHECK_IN" ||
+              correctionModal.kind === "MANUAL_SESSION") && (
+              <div className="grid grid-cols-2 gap-3">
+                <FormField
+                  label={isAr ? "تاريخ الدخول" : "Check-In Date"}
+                  required
+                >
+                  <Input
+                    type="date"
+                    required
+                    value={correctionModal.checkInDate}
+                    onChange={(e) =>
+                      setCorrectionModal({
+                        ...correctionModal,
+                        checkInDate: e.target.value,
+                      })
+                    }
+                  />
+                </FormField>
+                <FormField
+                  label={isAr ? "وقت الدخول" : "Check-In Time"}
+                  required
+                >
+                  <Input
+                    type="time"
+                    required
+                    value={correctionModal.checkInTime}
+                    onChange={(e) =>
+                      setCorrectionModal({
+                        ...correctionModal,
+                        checkInTime: e.target.value,
+                      })
+                    }
+                  />
+                </FormField>
+              </div>
+            )}
+
+            {(correctionModal.kind === "MANUAL_CHECK_OUT" ||
+              correctionModal.kind === "MANUAL_SESSION") && (
+              <div className="grid grid-cols-2 gap-3">
+                <FormField
+                  label={
+                    isAr
+                      ? "تاريخ الخروج (اختر اليوم التالي للوردية الليلية)"
+                      : "Check-Out Date (select next day if cross-midnight)"
+                  }
+                  required
+                >
+                  <Input
+                    type="date"
+                    required
+                    value={correctionModal.checkOutDate}
+                    onChange={(e) =>
+                      setCorrectionModal({
+                        ...correctionModal,
+                        checkOutDate: e.target.value,
+                      })
+                    }
+                  />
+                </FormField>
+                <FormField
+                  label={isAr ? "وقت الخروج" : "Check-Out Time"}
+                  required
+                >
+                  <Input
+                    type="time"
+                    required
+                    value={correctionModal.checkOutTime}
+                    onChange={(e) =>
+                      setCorrectionModal({
+                        ...correctionModal,
+                        checkOutTime: e.target.value,
+                      })
+                    }
+                  />
+                </FormField>
+              </div>
+            )}
+
+            {correctionModal.kind === "APPROVED_OVERTIME" && (
+              <FormField
+                label={isAr ? "عدد الساعات الإضافية المعتمدة" : "Approved Overtime Hours"}
+                required
+              >
+                <Input
+                  type="number"
+                  min={0}
+                  max={24}
+                  step={0.5}
+                  required
+                  value={correctionModal.overtimeHours}
+                  onChange={(e) =>
+                    setCorrectionModal({
+                      ...correctionModal,
+                      overtimeHours: e.target.value,
+                    })
+                  }
+                />
+              </FormField>
+            )}
+
+            <FormField
+              label={isAr ? "سبب التصحيح الموثق" : "Audited Reason"}
+              required
+            >
+              <Input
+                required
+                placeholder={
+                  isAr
+                    ? "مثال: نسيان بصمة الانصراف بعد انتهاء النوبتجية..."
+                    : "e.g. Missed exit terminal scan after night duty..."
+                }
+                value={correctionModal.reason}
+                onChange={(e) =>
+                  setCorrectionModal({
+                    ...correctionModal,
+                    reason: e.target.value,
+                  })
+                }
+              />
+            </FormField>
+          </div>
+        )}
+      </Modal>
 
       {/* Calculation Explanation Drawer */}
       <Drawer
@@ -840,7 +1280,20 @@ function AttendanceWorkspace() {
               <StatusBadge value={explainRow.calculationStatus} />
               <StatusBadge value={explainRow.completeness} />
               <StatusBadge value={explainRow.approvalState} />
+              {(explainRow.sources ?? []).map((src) => (
+                <StatusBadge key={src} value={src} />
+              ))}
             </div>
+
+            {typeof explainRow.explanation?.postShiftSeconds === "number" &&
+              explainRow.explanation.postShiftSeconds > 0 && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-950 font-medium">
+                  {isAr ? "عمل ما بعد انتهاء الوردية: " : "Post-Shift Work: "}
+                  <span className="font-mono font-bold">
+                    {formatSecondsHm(explainRow.explanation.postShiftSeconds)}
+                  </span>
+                </div>
+              )}
 
             <div className="space-y-2">
               <div className="font-semibold text-slate-900">

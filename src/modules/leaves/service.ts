@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { getPrisma } from "@/infrastructure/db/prisma";
+import { triggerEventDrivenRecalculation } from "@/modules/attendance-engine/auto-recalculate.service";
 import { recordAudit } from "@/modules/audit/service";
 import type { AuthenticatedActor } from "@/security/rbac";
 
@@ -48,6 +49,16 @@ export async function createHoliday(
     after: created,
   });
 
+  await triggerEventDrivenRecalculation({
+    organizationId: input.organizationId,
+    triggerReason: "CALENDAR_CHANGE",
+    branchId: input.branchId ?? null,
+    calendarId: input.calendarId ?? null,
+    dateFrom: input.dateFrom,
+    dateTo: input.dateTo,
+    requestedBy: actor.userId,
+  });
+
   return created;
 }
 
@@ -93,6 +104,17 @@ export async function createOrApproveEmployeeLeave(
     entityId: created.id,
     after: created,
   });
+
+  if (input.approveImmediately) {
+    await triggerEventDrivenRecalculation({
+      organizationId: input.organizationId,
+      triggerReason: "APPROVED_LEAVE_CHANGE",
+      employeeIds: [input.employeeId],
+      dateFrom: input.dateFrom,
+      dateTo: input.dateTo,
+      requestedBy: actor.userId,
+    });
+  }
 
   return created;
 }

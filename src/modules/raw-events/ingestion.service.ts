@@ -1,24 +1,29 @@
 import type { Prisma, SourceKind } from "@/generated/prisma/client";
 import { getPrisma } from "@/infrastructure/db/prisma";
 import { enqueueInPrismaTx, QUEUES } from "@/infrastructure/queue/boss";
-import { acquireSharedSourceGuard } from "@/modules/source-manager/lock";
+import { authorizeAcquisitionIngestion } from "@/modules/source-manager/lock";
 import { sha256Hex } from "@/security/crypto";
 import { parseSourceTimestamp } from "@/shared/time/timezone";
 
 // =============================================================================
-// §06, §07 & §23.3 Atomic Raw Event Ingestion + Crash-Recovery Sweeper
+// §02, §07 & §08 Unified Raw Event Ingestion & Cross-Method Reconciliation
 // -----------------------------------------------------------------------------
-//  - Persists immutable RawPunchEvent rows AND enqueues `proc.ingest` jobs in
-//    ONE PostgreSQL transaction. Never acknowledges before commit.
-//  - Distinguishes all 4 duplicate categories (§06):
-//      1. Authoritative externalEventId / importRowIdentity redelivery ->
-//         idempotent skip (counted as redelivery, zero data loss).
-//      2. Repeated physical punches -> BOTH persisted; engine Duplicate stage
-//         marks repeated punch EXCLUDED_DUPLICATE with audit trail.
-//      3. Cross-source / cross-batch identical fingerprint -> persisted AND
-//         linked in `event_duplicate_links` with status SUSPECTED for review.
-//      4. Conflicting events with identical timestamp & different status ->
-//         persisted AND linked as IDENTICAL_TIMESTAMP_CONFLICT (SUSPECTED).
+//  - Shared ingestion pipeline for BOTH Method A (ZKBio Time Auto Sync) and
+//    Method B (Manual USB File Import), plus authorized Manual Corrections.
+//  - Distinguishes 4 distinct duplicate / conflict categories (§08):
+//      1. Duplicate delivery (same externalEventId or same importBatchId+rowIdentity)
+//         -> idempotently skipped (`redelivered`), zero data loss.
+//      2. Same transaction acquired across different methods or overlapping exports
+//         (`CROSS_SOURCE` / `CROSS_BATCH` with matching device + PIN + UTC instant +
+//         compatible status/unidirectional device) -> BOTH raw events preserved for
+//         provenance, linked as `CONFIRMED_DUPLICATE` so zero hours or sessions are
+//         ever double-counted!
+//      3. Genuine conflicting events (`IDENTICAL_TIMESTAMP_CONFLICT` — e.g. same
+//         instant & PIN with conflicting raw statuses on a bidirectional device)
+//         -> BOTH preserved, linked as `SUSPECTED`, and surfaced in the actionable
+//         exception review queue (`CROSS_METHOD_CONFLICT`)!
+//      4. Repeated physical punches within policy threshold -> preserved and
+//         handled deterministically by Stage 4 of the Canonical Attendance Engine.
 // =============================================================================
 
 export interface IncomingRawPunchInput {
@@ -49,6 +54,7 @@ export interface BatchIngestionResult {
   received: number;
   inserted: number;
   redelivered: number;
+  crossMethodReconciled: number;
   suspectedDuplicates: number;
   insertedEventIds: string[];
   sourceConfigVersion: number;
@@ -67,6 +73,14 @@ export function computeEventFingerprint(params: {
   );
 }
 
+function normalizeStatusEquivalent(s: string | null | undefined): string {
+  if (!s) return "";
+  const v = s.trim().toUpperCase();
+  if (v === "0" || v === "I" || v === "IN" || v === "CHECK_IN" || v === "4") return "IN";
+  if (v === "1" || v === "O" || v === "OUT" || v === "CHECK_OUT" || v === "5") return "OUT";
+  return v;
+}
+
 export async function ingestRawPunchBatch(
   events: IncomingRawPunchInput[],
 ): Promise<BatchIngestionResult> {
@@ -75,6 +89,7 @@ export async function ingestRawPunchBatch(
       received: 0,
       inserted: 0,
       redelivered: 0,
+      crossMethodReconciled: 0,
       suspectedDuplicates: 0,
       insertedEventIds: [],
       sourceConfigVersion: 0,
@@ -92,12 +107,8 @@ export async function ingestRawPunchBatch(
       first.sourceKind === "ADMS_PUSH" ||
       first.sourceKind === "MANUAL_FILE_IMPORT"
     ) {
-      const guard = await acquireSharedSourceGuard(
-        tx,
-        first.sourceKind,
-        first.expectedConfigVersion,
-      );
-      configVersion = guard.configVersion;
+      const auth = await authorizeAcquisitionIngestion(tx, first.sourceKind);
+      configVersion = auth.configVersion;
     } else {
       const active = await tx.activeSourceConfiguration.findUnique({
         where: { id: 1 },
@@ -105,12 +116,43 @@ export async function ingestRawPunchBatch(
       configVersion = active?.configVersion ?? 1;
     }
 
+    // Preload organization devices to resolve serial -> deviceId consistently across ZKBio & USB imports!
+    const orgDevices = await tx.device.findMany({
+      where: { organizationId: first.organizationId },
+      select: {
+        id: true,
+        serialNumber: true,
+        externalSourceId: true,
+        mode: true,
+      },
+    });
+    const devById = new Map(orgDevices.map((d) => [d.id, d]));
+    const devBySerial = new Map(
+      orgDevices
+        .filter((d) => d.serialNumber)
+        .map((d) => [d.serialNumber!, d]),
+    );
+    const devByExt = new Map(
+      orgDevices
+        .filter((d) => d.externalSourceId)
+        .map((d) => [d.externalSourceId!, d]),
+    );
+
     let inserted = 0;
     let redelivered = 0;
+    let crossMethodReconciled = 0;
     let suspectedDuplicates = 0;
     const insertedEventIds: string[] = [];
 
     for (const ev of events) {
+      // Resolve canonical deviceId when serial or externalId matches a registered device
+      const resolvedDev =
+        (ev.deviceId ? devById.get(ev.deviceId) : undefined) ??
+        (ev.deviceSerial ? devBySerial.get(ev.deviceSerial) : undefined) ??
+        (ev.deviceExternalId ? devByExt.get(ev.deviceExternalId) : undefined);
+      const effectiveDeviceId = resolvedDev?.id ?? ev.deviceId ?? null;
+      const effectiveSerial = ev.deviceSerial ?? resolvedDev?.serialNumber ?? null;
+
       // Case 1a: Authoritative external event redelivery check
       if (ev.integrationSourceId && ev.externalEventId) {
         const existingExt = await tx.rawPunchEvent.findFirst({
@@ -150,20 +192,20 @@ export async function ingestRawPunchBatch(
         qualityFlags.push("FUTURE_TIMESTAMP");
       }
 
+      const normPin = ev.devicePin.trim();
       const fingerprint = computeEventFingerprint({
-        deviceId: ev.deviceId,
-        deviceSerial: ev.deviceSerial,
-        devicePin: ev.devicePin,
+        deviceId: effectiveDeviceId,
+        deviceSerial: effectiveSerial,
+        devicePin: normPin,
         occurredAtUtc: parsedTs.utc,
-        rawStatus: ev.rawStatus,
+        rawStatus: normalizeStatusEquivalent(ev.rawStatus),
       });
 
-      // Check existing events at exact same (organization, pin, occurredAt) for
-      // Case 3 (cross-source / cross-batch) and Case 4 (timestamp conflict)
+      // Check existing events at exact same (organizationId, devicePin, occurredAt) for §08 Cross-Method Reconciliation
       const sameInstantEvents = await tx.rawPunchEvent.findMany({
         where: {
           organizationId: ev.organizationId,
-          devicePin: ev.devicePin,
+          devicePin: normPin,
           occurredAt: parsedTs.utc,
         },
         select: {
@@ -171,10 +213,11 @@ export async function ingestRawPunchBatch(
           sourceKind: true,
           importBatchId: true,
           deviceId: true,
+          deviceSerial: true,
           rawStatus: true,
           fingerprint: true,
         },
-        take: 5,
+        take: 10,
       });
 
       const created = await tx.rawPunchEvent.create({
@@ -184,10 +227,10 @@ export async function ingestRawPunchBatch(
           integrationSourceId: ev.integrationSourceId ?? null,
           sourceConfigVersion: configVersion,
           externalEventId: ev.externalEventId ?? null,
-          deviceId: ev.deviceId ?? null,
-          deviceSerial: ev.deviceSerial ?? null,
+          deviceId: effectiveDeviceId,
+          deviceSerial: effectiveSerial,
           deviceExternalId: ev.deviceExternalId ?? null,
-          devicePin: ev.devicePin.trim(),
+          devicePin: normPin,
           originalTimestamp: ev.originalTimestamp,
           occurredAt: parsedTs.utc,
           sourceTimezone: ev.sourceTimezone,
@@ -211,33 +254,83 @@ export async function ingestRawPunchBatch(
       insertedEventIds.push(created.id);
 
       for (const prior of sameInstantEvents) {
-        let linkKind:
-          | "CROSS_SOURCE"
-          | "CROSS_BATCH"
-          | "IDENTICAL_TIMESTAMP_CONFLICT"
-          | "REPEATED_PHYSICAL" = "REPEATED_PHYSICAL";
+        const samePhysicalDevice =
+          (effectiveDeviceId && prior.deviceId === effectiveDeviceId) ||
+          (effectiveSerial && prior.deviceSerial === effectiveSerial);
+        const curNormStatus = normalizeStatusEquivalent(ev.rawStatus);
+        const priorNormStatus = normalizeStatusEquivalent(prior.rawStatus);
+        const isUnidirectional =
+          resolvedDev?.mode === "CHECK_IN_ONLY" ||
+          resolvedDev?.mode === "CHECK_OUT_ONLY";
+        const statusesCompatible =
+          curNormStatus === priorNormStatus ||
+          !curNormStatus ||
+          !priorNormStatus ||
+          isUnidirectional;
 
-        if (prior.sourceKind !== ev.sourceKind) {
-          linkKind = "CROSS_SOURCE";
-        } else if (
-          ev.importBatchId &&
-          prior.importBatchId &&
-          ev.importBatchId !== prior.importBatchId
-        ) {
-          linkKind = "CROSS_BATCH";
-        } else if (prior.rawStatus !== (ev.rawStatus ?? null)) {
-          linkKind = "IDENTICAL_TIMESTAMP_CONFLICT";
+        const isCrossSource = prior.sourceKind !== ev.sourceKind;
+        const isCrossBatch =
+          !isCrossSource &&
+          Boolean(
+            ev.importBatchId &&
+              prior.importBatchId &&
+              ev.importBatchId !== prior.importBatchId,
+          );
+
+        if ((isCrossSource || isCrossBatch) && samePhysicalDevice && statusesCompatible) {
+          // §08 Same physical transaction acquired via both Manual Import & ZKBio Sync (or overlapping USB exports)!
+          // Preserve both raw events for provenance, mark secondary CONFIRMED_DUPLICATE so zero double-counting occurs.
+          crossMethodReconciled += 1;
+          await tx.eventDuplicateLink.create({
+            data: {
+              primaryEventId: prior.id,
+              duplicateEventId: created.id,
+              kind: isCrossSource ? "CROSS_SOURCE" : "CROSS_BATCH",
+              status: "CONFIRMED_DUPLICATE",
+              reason: `Identical verified device transaction at ${parsedTs.utc.toISOString()} reconciled across ${isCrossSource ? `${prior.sourceKind} & ${ev.sourceKind}` : "overlapping import batches"}`,
+            },
+          });
+          break;
         }
 
-        if (linkKind !== "REPEATED_PHYSICAL") {
+        if (curNormStatus && priorNormStatus && curNormStatus !== priorNormStatus && !isUnidirectional) {
+          // §08 Genuine conflicting events at identical timestamp -> actionable review queue!
           suspectedDuplicates += 1;
           await tx.eventDuplicateLink.create({
             data: {
               primaryEventId: prior.id,
               duplicateEventId: created.id,
-              kind: linkKind,
+              kind: "IDENTICAL_TIMESTAMP_CONFLICT",
               status: "SUSPECTED",
-              reason: `Matching instant (${parsedTs.utc.toISOString()}) detected across ${linkKind}`,
+              reason: `Conflicting statuses (${priorNormStatus} vs ${curNormStatus}) at identical timestamp ${parsedTs.utc.toISOString()}`,
+            },
+          });
+          await tx.attendanceException.upsert({
+            where: { dedupKey: `CONFLICT_TS:${prior.id}:${created.id}` },
+            update: { status: "OPEN" },
+            create: {
+              organizationId: ev.organizationId,
+              deviceId: effectiveDeviceId,
+              sourceKind: ev.sourceKind,
+              rawEventId: created.id,
+              type: "CROSS_METHOD_CONFLICT",
+              severity: "HIGH",
+              status: "OPEN",
+              dedupKey: `CONFLICT_TS:${prior.id}:${created.id}`,
+              explanation: `Conflicting punch status (${priorNormStatus} vs ${curNormStatus}) at ${ev.originalTimestamp} for PIN ${normPin}`,
+              suggestedResolution: "Inspect raw transactions and confirm which event represents actual direction",
+              details: { primaryEventId: prior.id, duplicateEventId: created.id },
+            },
+          });
+        } else if (isCrossSource || isCrossBatch) {
+          suspectedDuplicates += 1;
+          await tx.eventDuplicateLink.create({
+            data: {
+              primaryEventId: prior.id,
+              duplicateEventId: created.id,
+              kind: isCrossSource ? "CROSS_SOURCE" : "CROSS_BATCH",
+              status: "SUSPECTED",
+              reason: `Same PIN & timestamp (${parsedTs.utc.toISOString()}) across unverified device match`,
             },
           });
         }
@@ -245,8 +338,6 @@ export async function ingestRawPunchBatch(
     }
 
     if (insertedEventIds.length > 0) {
-      // Atomic job enqueue inside the same DB transaction!
-      // Note: proc.ingest ALWAYS runs regardless of future source switches (§05).
       await enqueueInPrismaTx(tx, QUEUES.PROC_INGEST, {
         organizationId: first.organizationId,
         rawEventIds: insertedEventIds,
@@ -267,6 +358,7 @@ export async function ingestRawPunchBatch(
       received: events.length,
       inserted,
       redelivered,
+      crossMethodReconciled,
       suspectedDuplicates,
       insertedEventIds,
       sourceConfigVersion: configVersion,

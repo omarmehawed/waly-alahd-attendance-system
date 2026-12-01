@@ -27,6 +27,7 @@ import {
   type EvaluableRule,
 } from "@/modules/policy-engine/rule-evaluator";
 import {
+  addDaysYmd,
   dayOfWeekForYmd,
   enumerateDatesInclusive,
   localDateAndHhMmToUtc,
@@ -720,16 +721,22 @@ export function evaluateAttendanceWindow(
       let excludeAsDup = false;
       let dupReason = "";
 
+      const exactSameInstantDup =
+        deltaSec === 0 && sameDevice && sameDirection;
+
       if (
-        dupWindow > 0 &&
-        deltaSec >= 0 &&
-        deltaSec <= dupWindow &&
-        (sameDevice || dayPolicy.config.crossDeviceDuplicateDetection) &&
-        (sameDirection ||
-          (!dayPolicy.config.sameDirectionOnlyDuplicate && sameDevice && resolvedDir === "NEUTRAL"))
+        exactSameInstantDup ||
+        (dupWindow > 0 &&
+          deltaSec >= 0 &&
+          deltaSec <= dupWindow &&
+          (sameDevice || dayPolicy.config.crossDeviceDuplicateDetection) &&
+          (sameDirection ||
+            (!dayPolicy.config.sameDirectionOnlyDuplicate && sameDevice && resolvedDir === "NEUTRAL")))
       ) {
         excludeAsDup = true;
-        dupReason = `Repeated punch within ${deltaSec}s duplicate threshold (${dupWindow}s)`;
+        dupReason = exactSameInstantDup
+          ? "Identical timestamp & direction on same device reconciled"
+          : `Repeated punch within ${deltaSec}s duplicate threshold (${dupWindow}s)`;
       }
 
       const dupMatches = evaluateStageRules("DUPLICATE_HANDLING", evaluableRules, {
@@ -838,7 +845,14 @@ export function evaluateAttendanceWindow(
 
   const consumedPunchIds = new Set<string>();
   const results: CanonicalAttendanceResult[] = [];
-  const allDates = enumerateDatesInclusive(input.dateFrom, input.dateTo);
+  const requestedDates = enumerateDatesInclusive(input.dateFrom, input.dateTo);
+  const warmupPrevYmd = addDaysYmd(input.dateFrom, -1);
+  const hasPriorAnchorData =
+    acceptedPunches.some((p) => p.businessDate === warmupPrevYmd) ||
+    input.shifts.some((s) => s.businessDate === warmupPrevYmd);
+  const allDates = hasPriorAnchorData
+    ? [warmupPrevYmd, ...requestedDates]
+    : requestedDates;
 
   // Detect unauthorized overlapping shifts on the same employee
   const sortedShifts = [...input.shifts].sort(
@@ -868,8 +882,12 @@ export function evaluateAttendanceWindow(
     }
   }
 
-  // Evaluate each business date in `[dateFrom, dateTo]`
+  // Evaluate each business date in `[dateFrom, dateTo]` (plus optional prior-day warmup anchor)
   for (const dateYmd of allDates) {
+    const isWarmupDate = dateYmd < input.dateFrom;
+    const emitException = (exc: CanonicalException) => {
+      if (!isWarmupDate) pushException(exc);
+    };
     // Skip dates before hire or after termination unless punches exist
     const dateShifts = sortedShifts.filter((s) => s.businessDate === dateYmd);
     const dayPolicy = input.policiesByDate[dateYmd] ?? samplePolicy;
@@ -940,6 +958,13 @@ export function evaluateAttendanceWindow(
           (!calOverride && !cfg.workingDays.includes(dow) && !slot.shift));
       const isHoliday = Boolean(holiday) || calOverride === "HOLIDAY";
 
+      const requiresExplicitShift =
+        !slot.shift &&
+        !isExplicitDayOff &&
+        !isExplicitFlexDay &&
+        (cfg.requireExplicitShiftForRoster ||
+          input.employee.workMode === "SCHEDULED_ROSTER");
+
       if (slot.shift) {
         addProv("SHIFT_VERSION", slot.shift.shiftTemplateVersionId);
         scheduledStartMs = new Date(slot.shift.startAtUtc).getTime();
@@ -959,6 +984,12 @@ export function evaluateAttendanceWindow(
           input.rosterFlexibleRequiredSec?.[dateYmd] ?? cfg.dailyRequiredSeconds;
         narrative.push(
           `Explicit flexible workday assigned (${Math.round(requiredSeconds / 60)}m required, no fixed start/end).`,
+        );
+      } else if (requiresExplicitShift) {
+        // §12 Late Shift Assignment: never invent a scheduled start time or apply arbitrary lateness!
+        requiredSeconds = 0;
+        narrative.push(
+          `Employee requires scheduled shift on ${dateYmd}, but no published roster shift is assigned yet (Awaiting Shift Assignment).`,
         );
       } else if (
         !isWeekend &&
@@ -980,7 +1011,7 @@ export function evaluateAttendanceWindow(
         requiredSeconds = cfg.dailyRequiredSeconds;
       }
 
-      // Candidate punches for this slot
+      // Candidate punches for this slot (§09 Employee Business Day & Rolling Workday Window)
       const slotPunches = acceptedPunches.filter((p) => {
         if (consumedPunchIds.has(p.raw.id)) return false;
         if (slot.shift) {
@@ -988,23 +1019,89 @@ export function evaluateAttendanceWindow(
           const e = scheduledEndMs! + slot.shift.checkOutWindowAfterSec * 1000;
           return p.occurredMs >= s && p.occurredMs <= e;
         }
+        // Do not steal a punch that falls inside a scheduled shift starting on a later business date (TEST H)
+        const claimedByLaterShift = sortedShifts.some((sh) => {
+          if (sh.businessDate <= dateYmd) return false;
+          const s = new Date(sh.startAtUtc).getTime() - sh.checkInWindowBeforeSec * 1000;
+          const e = new Date(sh.endAtUtc).getTime() + sh.checkOutWindowAfterSec * 1000;
+          return p.occurredMs >= s && p.occurredMs <= e;
+        });
+        if (claimedByLaterShift) return false;
         return p.businessDate === dateYmd;
       });
 
-      // Also check whether an IN punch near end of date pairs with an OUT punch
-      // on the next calendar date (cross-midnight session without explicit shift)
+      // Cross-midnight & rolling workday continuation (§09 & §10 TEST A, D, E, F, H):
+      //  1. Pair any unclosed IN punch with its closing OUT punch across midnight (even for extended >24h checkouts — TEST D!),
+      //     provided no intervening IN punch or later scheduled shift claims it.
+      //  2. For rolling workday modes (OPEN / FLEXIBLE / multi-session), include post-midnight sessions whose IN starts
+      //     within `rollingWorkdayWindowSeconds` of `firstIn` AND within `maxInterSessionGapSeconds` of the previous OUT,
+      //     without ever merging distinct consecutive workdays (TEST H).
       if (!slot.shift && slotPunches.length > 0) {
-        const lastP = slotPunches[slotPunches.length - 1]!;
-        if (lastP.direction === "IN") {
-          const nextOut = acceptedPunches.find(
-            (p) =>
-              !consumedPunchIds.has(p.raw.id) &&
-              p.occurredMs > lastP.occurredMs &&
-              p.occurredMs - lastP.occurredMs <= maxSessionSec * 1000 &&
-              p.direction === "OUT",
-          );
-          if (nextOut && !slotPunches.includes(nextOut)) {
-            slotPunches.push(nextOut);
+        const firstInPunch = slotPunches.find((p) => p.direction === "IN" || p.direction === "NEUTRAL");
+        const pairingHorizonSec = Math.max(
+          maxSessionSec + cfg.latestCheckOutAfterSec,
+          cfg.rollingWorkdayWindowSeconds + cfg.latestCheckOutAfterSec,
+          36 * 3600,
+        );
+
+        let keepExtending = true;
+        while (keepExtending) {
+          keepExtending = false;
+          const lastP = slotPunches[slotPunches.length - 1]!;
+
+          if (lastP.direction === "IN" || lastP.direction === "NEUTRAL" || lastP.direction === "BREAK_START" || lastP.direction === "BREAK_END" || lastP.direction === "TEMP_EXIT" || lastP.direction === "TEMP_RETURN") {
+            // Pull intervening break punches and the closing OUT punch across midnight
+            for (const cand of acceptedPunches) {
+              if (consumedPunchIds.has(cand.raw.id) || slotPunches.includes(cand)) continue;
+              if (cand.occurredMs <= lastP.occurredMs) continue;
+              if (cand.occurredMs - lastP.occurredMs > pairingHorizonSec * 1000) break;
+
+              const claimedByLaterShift = sortedShifts.some((sh) => {
+                if (sh.businessDate <= dateYmd) return false;
+                const s = new Date(sh.startAtUtc).getTime() - sh.checkInWindowBeforeSec * 1000;
+                const e = new Date(sh.endAtUtc).getTime() + sh.checkOutWindowAfterSec * 1000;
+                return cand.occurredMs >= s && cand.occurredMs <= e;
+              });
+              if (claimedByLaterShift) break;
+
+              if (cand.direction === "IN") {
+                // Another IN before an OUT -> stop cross-midnight lookahead so next day's IN isn't stolen
+                break;
+              }
+              slotPunches.push(cand);
+              if (cand.direction === "OUT") {
+                keepExtending = true;
+                break;
+              }
+            }
+          } else if (
+            lastP.direction === "OUT" &&
+            firstInPunch &&
+            (cfg.attendanceType === "OPEN" || cfg.attendanceType === "FLEXIBLE") &&
+            cfg.maxInterSessionGapSeconds > 0
+          ) {
+            // Check if a genuinely continuing post-midnight session starts within maxInterSessionGapSeconds & rollingWorkdayWindowSeconds
+            const nextCand = acceptedPunches.find(
+              (p) =>
+                !consumedPunchIds.has(p.raw.id) &&
+                !slotPunches.includes(p) &&
+                p.occurredMs > lastP.occurredMs,
+            );
+            if (
+              nextCand &&
+              (nextCand.direction === "IN" || nextCand.direction === "NEUTRAL") &&
+              nextCand.occurredMs - lastP.occurredMs <= cfg.maxInterSessionGapSeconds * 1000 &&
+              nextCand.occurredMs - firstInPunch.occurredMs < cfg.rollingWorkdayWindowSeconds * 1000 &&
+              !sortedShifts.some((sh) => {
+                if (sh.businessDate <= dateYmd) return false;
+                const s = new Date(sh.startAtUtc).getTime() - sh.checkInWindowBeforeSec * 1000;
+                const e = new Date(sh.endAtUtc).getTime() + sh.checkOutWindowAfterSec * 1000;
+                return nextCand.occurredMs >= s && nextCand.occurredMs <= e;
+              })
+            ) {
+              slotPunches.push(nextCand);
+              keepExtending = true;
+            }
           }
         }
       }
@@ -1275,11 +1372,12 @@ export function evaluateAttendanceWindow(
           }
         }
 
-        // Handle trailing unclosed check-in
+        // Handle trailing unclosed check-in (§09 & §10 TEST G: calendar midnight NEVER terminates an open session!)
         if (openIn) {
-          const shiftStillActive =
-            (scheduledEndMs && evalNowMs < scheduledEndMs + 1800_000) ||
-            (!scheduledEndMs && evalNowMs - openIn.occurredMs < maxSessionSec * 1000 && dateYmd === resolveBusinessDate(new Date(evalNowMs), cfg.timezone, cfg.businessDayBoundaryLocal));
+          const shiftStillActive = scheduledEndMs
+            ? evalNowMs < scheduledEndMs + 1800_000
+            : evalNowMs >= openIn.occurredMs &&
+              evalNowMs - openIn.occurredMs < maxSessionSec * 1000;
 
           if (shiftStillActive) {
             sessions.push({
@@ -1376,16 +1474,22 @@ export function evaluateAttendanceWindow(
             });
             pushException({
               type: "MISSING_CHECK_OUT",
-              severity: "HIGH",
+              severity: completeness === "PARTIAL" ? "MEDIUM" : "HIGH",
               dedupKey: `MISS_OUT:${openIn.raw.id}`,
               employeeId: input.employee.employeeId,
               deviceId: openIn.raw.deviceId,
               sourceKind: openIn.raw.sourceKind,
               rawEventId: openIn.raw.id,
               businessDate: dateYmd,
-              explanation: `Check-in at ${openIn.raw.occurredAtUtc} has no closing check-out`,
-              suggestedResolution: "Submit manual check-out correction or wait for delayed device sync",
-              details: {},
+              explanation:
+                completeness === "PARTIAL"
+                  ? `Check-in at ${openIn.raw.occurredAtUtc} awaiting exit device data (partial device coverage)`
+                  : `Check-in at ${openIn.raw.occurredAtUtc} has no closing check-out`,
+              suggestedResolution:
+                completeness === "PARTIAL"
+                  ? "Import or synchronize the exit device file for this period"
+                  : "Submit manual check-out correction or wait for delayed device sync",
+              details: { completeness },
             });
           }
         }
@@ -1512,7 +1616,15 @@ export function evaluateAttendanceWindow(
         }
       }
 
-      // Stage 9: Overtime Calculation
+      // Stage 9: Post-Shift Work & Overtime Calculation (§12)
+      let postShiftSeconds = 0;
+      if (scheduledEndMs && actualLastOutUtc) {
+        const lastMs = new Date(actualLastOutUtc).getTime();
+        if (lastMs > scheduledEndMs) {
+          postShiftSeconds = Math.floor((lastMs - scheduledEndMs) / 1000);
+        }
+      }
+
       let overtimeSeconds = 0;
       if (cfg.overtime.enabled && workedSeconds > 0) {
         if (isHoliday && cfg.overtime.holidayAsOvertime) {
@@ -1635,13 +1747,23 @@ export function evaluateAttendanceWindow(
         attendanceStatus = workedSeconds > 0 ? "UNSCHEDULED_WORK" : "OFF_DAY";
         calculationStatus = "COMPLETE";
       } else if (hasOpen) {
-        attendanceStatus = lateSeconds > 0 ? "LATE" : "PRESENT";
+        attendanceStatus = requiresExplicitShift
+          ? "AWAITING_SHIFT"
+          : lateSeconds > 0
+            ? "LATE"
+            : "PRESENT";
         calculationStatus = "PROVISIONAL";
       } else if (hasIncomplete) {
         attendanceStatus = "INCOMPLETE";
-        calculationStatus = "REVIEW_REQUIRED";
+        calculationStatus =
+          completeness === "PARTIAL" || completeness === "NOT_RECEIVED"
+            ? "PROVISIONAL"
+            : "REVIEW_REQUIRED";
       } else if (workedSeconds > 0) {
-        if (isHoliday) {
+        if (requiresExplicitShift) {
+          attendanceStatus = "AWAITING_SHIFT";
+          calculationStatus = "PROVISIONAL";
+        } else if (isHoliday) {
           attendanceStatus = "HOLIDAY";
         } else if (
           isExplicitDayOff ||
@@ -1678,11 +1800,13 @@ export function evaluateAttendanceWindow(
           attendanceStatus = "PRESENT";
         }
 
-        calculationStatus = isEstimated
-          ? "ESTIMATED"
-          : completeness === "VERIFIED_COMPLETE"
-            ? "COMPLETE"
-            : "PROVISIONAL";
+        if (!requiresExplicitShift) {
+          calculationStatus = isEstimated
+            ? "ESTIMATED"
+            : completeness === "VERIFIED_COMPLETE"
+              ? "COMPLETE"
+              : "PROVISIONAL";
+        }
       } else {
         // Zero worked seconds
         if (leave) {
@@ -1839,6 +1963,12 @@ export function evaluateAttendanceWindow(
         }),
       );
 
+      if (isWarmupDate) {
+        // Warmup prior-day evaluation exists solely to anchor cross-midnight sessions
+        // into `consumedPunchIds` & `consumedIntervals` so `dateFrom` never sees false orphan checkouts!
+        continue;
+      }
+
       results.push({
         employeeId: input.employee.employeeId,
         organizationId: input.employee.organizationId,
@@ -1863,6 +1993,7 @@ export function evaluateAttendanceWindow(
         unpaidBreakSeconds,
         lateSeconds,
         earlyDepartureSeconds,
+        postShiftSeconds,
         overtimeSeconds,
         approvedOvertimeSeconds,
         missingSeconds,
@@ -1890,7 +2021,84 @@ export function evaluateAttendanceWindow(
     engineVersion: ENGINE_VERSION,
     interpretedPunches,
     results,
-    exceptions,
+    exceptions: exceptions.filter(
+      (e) => !e.businessDate || e.businessDate >= input.dateFrom,
+    ),
     lockedPeriodConflicts,
   };
+}
+
+// =============================================================================
+// §11 Calendar-Day vs Business-Day Reporting Allocation
+// -----------------------------------------------------------------------------
+// Splits continuous work sessions across local calendar midnights ONLY for
+// calendar-day reporting allocations — NEVER mutating or dividing the underlying
+// continuous work session or double-counting hours!
+// Example: Nov 28 14:00 -> Nov 29 02:00 (Africa/Cairo) =>
+//   - Business-day reporting: 12h (43,200s) on 2026-11-28
+//   - Calendar-day reporting: 10h (36,000s) on 2026-11-28 + 2h (7,200s) on 2026-11-29
+// =============================================================================
+
+export interface CalendarDayAllocationSlice {
+  calendarDate: string; // YYYY-MM-DD in local timezone
+  allocatedSeconds: number;
+  sourceBusinessDate: string;
+  sessionId: string;
+}
+
+export function allocateSessionsByCalendarDay(
+  sessions: Array<{
+    id: string;
+    businessDate: string;
+    kind: string;
+    status: string;
+    startAtUtc: string | null;
+    endAtUtc: string | null;
+  }>,
+  timezone = "Africa/Cairo",
+): CalendarDayAllocationSlice[] {
+  const slices: CalendarDayAllocationSlice[] = [];
+
+  for (const ses of sessions) {
+    if (
+      ses.kind !== "WORK" ||
+      (ses.status !== "CLOSED" && ses.status !== "ESTIMATED") ||
+      !ses.startAtUtc ||
+      !ses.endAtUtc
+    ) {
+      continue;
+    }
+
+    const startMs = new Date(ses.startAtUtc).getTime();
+    const endMs = new Date(ses.endAtUtc).getTime();
+    if (endMs <= startMs) continue;
+
+    let cursorYmd = resolveBusinessDate(new Date(startMs), timezone, "00:00");
+    let guard = 0;
+
+    while (guard < 10) {
+      guard += 1;
+      const { startUtc: dayStart, endUtc: dayEnd } = localDateToHalfOpenUtc(
+        cursorYmd,
+        timezone,
+        "00:00",
+      );
+      const overlapStart = Math.max(startMs, dayStart.getTime());
+      const overlapEnd = Math.min(endMs, dayEnd.getTime());
+
+      if (overlapEnd > overlapStart) {
+        slices.push({
+          calendarDate: cursorYmd,
+          allocatedSeconds: Math.floor((overlapEnd - overlapStart) / 1000),
+          sourceBusinessDate: ses.businessDate,
+          sessionId: ses.id,
+        });
+      }
+
+      if (endMs <= dayEnd.getTime()) break;
+      cursorYmd = addDaysYmd(cursorYmd, 1);
+    }
+  }
+
+  return slices;
 }

@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { DataCoveragePanel } from "@/components/domain/data-coverage-panel";
 import {
   PageHeader,
   DataCard,
@@ -39,6 +41,8 @@ const EXPORT_FORMATS = ["PDF", "XLSX", "CSV", "JSON", "DAT", "HTML"] as const;
 const SAVED_REPORTS_STORAGE = "waly.savedReports.v1";
 
 function ReportsWorkspace() {
+  const locale = useLocale();
+  const isAr = locale === "ar";
   const t = useTranslations("reports");
   const tc = useTranslations("common");
   const { localizedName, formatDateTime } = useEnumTranslator();
@@ -56,6 +60,7 @@ function ReportsWorkspace() {
   const today = new Date().toISOString().slice(0, 10);
   const monthStart = `${today.slice(0, 8)}01`;
 
+  const [orgId, setOrgId] = useState("");
   const [loading, setLoading] = useState(true);
   const [catalog, setCatalog] = useState<ReportDef[]>([]);
   const [fieldCatalog, setFieldCatalog] = useState<string[]>([]);
@@ -81,7 +86,11 @@ function ReportsWorkspace() {
 
   const loadMeta = useCallback(async () => {
     try {
-      const res = await fetch("/api/v1/reports").then((r) => r.json());
+      const [orgRes, res] = await Promise.all([
+        fetch("/api/v1/organizations").then((r) => r.json()),
+        fetch("/api/v1/reports").then((r) => r.json()),
+      ]);
+      if (orgRes.ok && orgRes.data?.id) setOrgId(orgRes.data.id);
       if (res.ok) {
         setCatalog(res.data.catalog ?? []);
         setFieldCatalog(res.data.fieldCatalog ?? []);
@@ -189,12 +198,22 @@ function ReportsWorkspace() {
         title={t("title")}
         subtitle={t("subtitle")}
         actions={
-          <Button
-            variant="secondary"
-            onClick={() => setSaveModalName("")}
-          >
-            {t("saveTemplate")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/processing/periods"
+              className="inline-flex h-9 items-center rounded-lg bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800"
+            >
+              {isAr
+                ? "اعتماد وإقفال الفترة الشهرية للرواتب"
+                : "Monthly Period Approval & Payroll Lock"}
+            </Link>
+            <Button
+              variant="secondary"
+              onClick={() => setSaveModalName("")}
+            >
+              {t("saveTemplate")}
+            </Button>
+          </div>
         }
       />
 
@@ -206,6 +225,12 @@ function ReportsWorkspace() {
             key: "catalog",
             label: t("tabs.catalog"),
             badge: catalog.length,
+          },
+          {
+            key: "coverage",
+            label: isAr
+              ? "التحقق من تغطية البيانات"
+              : "Data Coverage Verification",
           },
           { key: "builder", label: t("tabs.builder") },
           {
@@ -223,6 +248,8 @@ function ReportsWorkspace() {
 
       {loading ? (
         <Skeleton className="h-72 w-full" />
+      ) : activeTab === "coverage" ? (
+        <DataCoveragePanel />
       ) : activeTab === "saved" ? (
         <DataCard title={t("tabs.saved")}>
           {savedTemplates.length === 0 ? (

@@ -8,6 +8,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/infrastructure/db/prisma";
 import { telemetry } from "@/infrastructure/telemetry/collector";
 import { getEnv } from "@/lib/env";
+import { allocateSessionsByCalendarDay } from "@/modules/attendance-engine/engine";
 import { getCoverageCalendar } from "@/modules/source-manager/coverage.service";
 import { validatePeriodPayrollReadiness } from "@/modules/recalculation/service";
 import { buildScopeFilter, type AuthenticatedActor } from "@/security/rbac";
@@ -42,9 +43,10 @@ export interface ReportDefinition {
 }
 
 export const REPORT_CATALOG: ReportDefinition[] = [
-  // Employee Reports (§26)
+  // Employee Reports (§26 + §11 Calendar-Day Allocation)
   { key: "employee_attendance_statement", family: "EMPLOYEE", titleEn: "Employee Attendance Statement", titleAr: "كشف حضور الموظف التفصيلي", permission: "reports:view" },
   { key: "daily_attendance", family: "EMPLOYEE", titleEn: "Daily Attendance Report", titleAr: "تقرير الحضور اليومي", permission: "reports:view" },
+  { key: "calendar_day_allocation", family: "EMPLOYEE", titleEn: "Calendar-Day Session Allocation Report", titleAr: "توزيع ساعات العمل على الأيام الميلادية", permission: "reports:view" },
   { key: "monthly_attendance", family: "EMPLOYEE", titleEn: "Monthly Attendance Summary", titleAr: "ملخص الحضور الشهري", permission: "reports:view" },
   { key: "employee_raw_punches", family: "EMPLOYEE", titleEn: "Employee Raw Biometric Punches", titleAr: "تقرير البصمات الخام للموظفين", permission: "reports:view" },
   { key: "employee_work_sessions", family: "EMPLOYEE", titleEn: "Employee Work & Break Sessions", titleAr: "تقرير جلسات العمل والراحة", permission: "reports:view" },
@@ -334,6 +336,90 @@ export async function buildReportDataset(
     };
   }
 
+  if (params.reportKey === "calendar_day_allocation") {
+    const scopeWhere = actor ? buildScopeFilter(actor, "reports:view") : {};
+    const scopedEmps = await prisma.employee.findMany({
+      where: {
+        ...scopeWhere,
+        ...(params.employeeId ? { id: params.employeeId } : {}),
+        ...(params.branchId ? { branchId: params.branchId } : {}),
+        ...(params.departmentId ? { departmentId: params.departmentId } : {}),
+      },
+      select: { id: true, employeeCode: true, fullName: true, fullNameAr: true },
+      take: 2000,
+    });
+    const empMap = new Map(scopedEmps.map((e) => [e.id, e]));
+    const padFrom = new Date(fromObj.getTime() - 86_400_000);
+    const sessions =
+      scopedEmps.length > 0
+        ? await prisma.workSession.findMany({
+            where: {
+              employeeId: { in: scopedEmps.map((e) => e.id) },
+              businessDate: { gte: padFrom, lte: toObj },
+              kind: "WORK",
+              status: { in: ["CLOSED", "ESTIMATED"] },
+            },
+            orderBy: { startAt: "asc" },
+          })
+        : [];
+    const tz = org?.timezone ?? "Africa/Cairo";
+    const rows: Array<Record<string, string | number | boolean | null>> = [];
+    const byEmp = new Map<string, typeof sessions>();
+    for (const s of sessions) {
+      const list = byEmp.get(s.employeeId) ?? [];
+      list.push(s);
+      byEmp.set(s.employeeId, list);
+    }
+    for (const [empId, empSessions] of byEmp) {
+      const emp = empMap.get(empId);
+      const allocated = allocateSessionsByCalendarDay(
+        empSessions.map((s) => ({
+          id: s.id,
+          businessDate: s.businessDate.toISOString().slice(0, 10),
+          kind: "WORK",
+          status: s.status as "CLOSED" | "ESTIMATED",
+          startAtUtc: s.startAt ? s.startAt.toISOString() : null,
+          endAtUtc: s.endAt ? s.endAt.toISOString() : null,
+          startRawEventId: null,
+          endRawEventId: null,
+          startDeviceId: s.startDeviceId,
+          endDeviceId: s.endDeviceId,
+          startEstimated: s.startEstimated,
+          endEstimated: s.endEstimated,
+          durationSeconds: s.durationSeconds,
+          paid: s.paid,
+        })),
+        tz,
+      );
+      for (const item of allocated) {
+        if (item.calendarDate < params.dateFrom || item.calendarDate > params.dateTo) {
+          continue;
+        }
+        rows.push({
+          calendarDate: item.calendarDate,
+          employeeCode: emp?.employeeCode ?? "",
+          employeeName: emp?.fullNameAr ?? emp?.fullName ?? "",
+          allocatedHours: fmtHm(item.allocatedSeconds),
+          allocatedSeconds: item.allocatedSeconds,
+          sourceBusinessDates: item.sourceBusinessDate,
+        });
+      }
+    }
+    return {
+      titleEn: def.titleEn,
+      titleAr: def.titleAr,
+      dataState: "COMPLETE",
+      columns: [
+        "calendarDate",
+        "employeeCode",
+        "employeeName",
+        "allocatedHours",
+        "sourceBusinessDates",
+      ],
+      rows,
+    };
+  }
+
   // Default / Custom Attendance Dataset backed by `CUSTOM_REPORT_FIELD_CATALOG`
   const scopeWhere = actor ? buildScopeFilter(actor, "reports:view") : {};
   const results = await prisma.attendanceResult.findMany({
@@ -349,9 +435,27 @@ export async function buildReportDataset(
   });
 
   const empIds = [...new Set(results.map((r) => r.employeeId))];
+  const legacySnaps =
+    params.reportKey === "employee_attendance_statement" ||
+    params.reportKey === "daily_attendance" ||
+    params.reportKey === "monthly_attendance"
+      ? await prisma.legacyAttendanceSnapshot.findMany({
+          where: {
+            businessDate: { gte: fromObj, lte: toObj },
+            ...(params.employeeId ? { employeeId: params.employeeId } : {}),
+          },
+          orderBy: { businessDate: "asc" },
+          take: 2000,
+        })
+      : [];
+  for (const ls of legacySnaps) {
+    if (ls.employeeId) empIds.push(ls.employeeId);
+  }
+  const uniqueEmpIds = [...new Set(empIds)];
+
   const [emps, branches, depts] = await Promise.all([
-    empIds.length > 0
-      ? prisma.employee.findMany({ where: { id: { in: empIds } } })
+    uniqueEmpIds.length > 0
+      ? prisma.employee.findMany({ where: { id: { in: uniqueEmpIds } } })
       : [],
     prisma.branch.findMany(),
     prisma.department.findMany(),
@@ -431,6 +535,49 @@ export async function buildReportDataset(
     for (const c of cols) picked[c] = fullRecord[c];
     return picked;
   });
+
+  // §17 Include preserved historical LegacyAttendanceSnapshot rows when no live AttendanceResult exists
+  const liveKeySet = new Set(
+    results.map((r) => `${r.employeeId}|${r.businessDate.toISOString().slice(0, 10)}`),
+  );
+  for (const ls of legacySnaps) {
+    if (!ls.employeeId) continue;
+    const ymd = ls.businessDate.toISOString().slice(0, 10);
+    if (liveKeySet.has(`${ls.employeeId}|${ymd}`)) continue;
+    const e = empMap.get(ls.employeeId);
+    if (!e) continue;
+    if (params.branchId && e.branchId !== params.branchId) continue;
+    if (params.departmentId && e.departmentId !== params.departmentId) continue;
+    const legacyRecord: Record<CustomReportField, string | number | null> = {
+      businessDate: ymd,
+      employeeCode: e.employeeCode,
+      employeeName: e.fullNameAr ?? e.fullName,
+      branchCode: e.branchId ? brMap.get(e.branchId) ?? "" : "",
+      departmentCode: e.departmentId ? dpMap.get(e.departmentId) ?? "" : "",
+      shiftCode: "LEGACY",
+      actualFirstIn: ls.originalCheckIn
+        ? ls.originalCheckIn.toISOString().slice(11, 19)
+        : "",
+      actualLastOut: ls.originalCheckOut
+        ? ls.originalCheckOut.toISOString().slice(11, 19)
+        : "",
+      workedHours: fmtHm(ls.originalWorkedSeconds),
+      requiredHours: fmtHm(ls.originalRequiredSeconds),
+      lateMinutes: Math.round(ls.originalLateSeconds / 60),
+      earlyDepartureMinutes: Math.round(ls.originalEarlyDepartureSeconds / 60),
+      overtimeHours: fmtHm(ls.originalOvertimeSeconds),
+      approvedOvertimeHours: fmtHm(ls.originalOvertimeSeconds),
+      missingHours: "00:00",
+      attendanceStatus: ls.mappedStatus ?? ls.originalStatus,
+      calculationStatus: "HISTORICAL_SNAPSHOT",
+      completeness: "VERIFIED_COMPLETE",
+      approvalState: "APPROVED",
+      lockState: "LOCKED",
+    };
+    const picked: Record<string, string | number | null> = {};
+    for (const c of cols) picked[c] = legacyRecord[c];
+    rows.push(picked);
+  }
 
   return {
     titleEn: def.titleEn,

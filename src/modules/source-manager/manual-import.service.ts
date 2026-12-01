@@ -1,22 +1,26 @@
 import ExcelJS from "exceljs";
 import Papa from "papaparse";
+import crypto from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/infrastructure/db/prisma";
 import { getEnv } from "@/lib/env";
+import { triggerEventDrivenRecalculation } from "@/modules/attendance-engine/auto-recalculate.service";
 import { recordAudit } from "@/modules/audit/service";
 import {
   computeEventFingerprint,
   ingestRawPunchBatch,
 } from "@/modules/raw-events/ingestion.service";
 import { processEmployeeAttendanceWindow, processIngestedRawEvents } from "@/modules/attendance-engine/processor.service";
+import { authorizeAcquisitionIngestion } from "@/modules/source-manager/lock";
 import { sha256Hex } from "@/security/crypto";
 import type { AuthenticatedActor } from "@/security/rbac";
 import { AppError } from "@/shared/api/kit";
 import { ENGINE_VERSION } from "@/shared/contracts/attendance";
 import {
+  enumerateDatesInclusive,
   formatLocalDate,
   localDateRangeToHalfOpenUtc,
   parseSourceTimestamp,
@@ -113,6 +117,23 @@ async function parseRowsFromBuffer(
   }
 
   const text = buf.toString("utf8");
+  const normalizeDelimitedCols = (parts: string[]): string[] => {
+    const trimmed = parts.map((p) => p.trim());
+    // Join split ZKTeco space-separated date + time columns (`2026-12-01` + `08:00:00`)
+    if (
+      trimmed.length >= 3 &&
+      /^\d{4}[-/]\d{2}[-/]\d{2}$/.test(trimmed[1] ?? "") &&
+      /^\d{1,2}:\d{2}(:\d{2})?$/.test(trimmed[2] ?? "")
+    ) {
+      return [
+        trimmed[0] ?? "",
+        `${trimmed[1]} ${trimmed[2]}`,
+        ...trimmed.slice(3),
+      ];
+    }
+    return trimmed;
+  };
+
   if (format === "DAT" || format === "LOG") {
     return text
       .split(/\r?\n/)
@@ -120,7 +141,9 @@ async function parseRowsFromBuffer(
       .filter(Boolean)
       .map((line) => ({
         raw: line,
-        cols: line.includes("\t") ? line.split("\t") : line.split(/\s{2,}|\s+/),
+        cols: line.includes("\t")
+          ? normalizeDelimitedCols(line.split("\t"))
+          : normalizeDelimitedCols(line.split(/\s{2,}|\s+/)),
       }));
   }
 
@@ -128,7 +151,11 @@ async function parseRowsFromBuffer(
     header: true,
     skipEmptyLines: true,
   });
-  if (parsed.meta.fields && parsed.meta.fields.length > 1) {
+  if (
+    parsed.meta.fields &&
+    parsed.meta.fields.length > 1 &&
+    !parsed.meta.fields.some((f) => /^\d{4}[-/]\d{2}[-/]\d{2}/.test(f))
+  ) {
     return parsed.data.map((r) => ({ raw: JSON.stringify(r), cols: r }));
   }
 
@@ -136,7 +163,35 @@ async function parseRowsFromBuffer(
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean)
-    .map((line) => ({ raw: line, cols: line.split(/[,\t]/) }));
+    .map((line) => ({
+      raw: line,
+      cols: line.includes(",")
+        ? normalizeDelimitedCols(line.split(","))
+        : line.includes("\t")
+          ? normalizeDelimitedCols(line.split("\t"))
+          : normalizeDelimitedCols(line.split(/\s{2,}|\s+/)),
+    }));
+}
+
+function autoResolveObjectField(
+  cols: Record<string, string>,
+  candidates: string[],
+): string | null {
+  for (const key of candidates) {
+    if (cols[key] !== undefined && cols[key].trim() !== "") {
+      return cols[key].trim();
+    }
+  }
+  const lowerMap = new Map(
+    Object.entries(cols).map(([k, v]) => [k.trim().toLowerCase(), v]),
+  );
+  for (const key of candidates) {
+    const val = lowerMap.get(key.toLowerCase());
+    if (val !== undefined && val.trim() !== "") {
+      return val.trim();
+    }
+  }
+  return null;
 }
 
 function readMappedField(
@@ -154,7 +209,10 @@ function readMappedField(
 
 export async function createAndPreviewImportBatch(
   actor: AuthenticatedActor,
-  input: z.infer<typeof PreviewImportSchema>,
+  input: z.infer<typeof PreviewImportSchema> & {
+    importSessionGroupId?: string | null;
+    saveDeviceProfile?: boolean;
+  },
 ) {
   const buf = Buffer.from(input.contentBase64, "base64");
   if (buf.byteLength > MAX_IMPORT_BYTES) {
@@ -175,12 +233,25 @@ export async function createAndPreviewImportBatch(
   await writeFile(storagePath, buf);
 
   const prisma = getPrisma();
-  const template = input.templateId
-    ? await prisma.importTemplate.findUnique({ where: { id: input.templateId } })
+  const defaultDev = input.defaultDeviceId
+    ? await prisma.device.findUnique({ where: { id: input.defaultDeviceId } })
     : null;
+  const effectiveTemplateId =
+    input.templateId ?? defaultDev?.defaultImportTemplateId ?? null;
+  const template = effectiveTemplateId
+    ? await prisma.importTemplate.findUnique({
+        where: { id: effectiveTemplateId },
+      })
+    : null;
+  const savedDeviceProfile =
+    (defaultDev?.importProfile as
+      | { columnMapping?: z.infer<typeof PreviewImportSchema>["columnMapping"] }
+      | null
+      | undefined) ?? null;
 
   const defaultMapping =
     input.columnMapping ??
+    savedDeviceProfile?.columnMapping ??
     (template?.columnMapping as z.infer<typeof PreviewImportSchema>["columnMapping"]) ??
     (format === "DAT" || format === "LOG"
       ? { pin: 0, timestamp: 1, rawStatus: 2, verifyMethod: 3 }
@@ -195,25 +266,40 @@ export async function createAndPreviewImportBatch(
 
   const rawRows = await parseRowsFromBuffer(buf, format);
 
-  // Preload devices, mappings, and employees for preview validation
-  const [devices, mappings, employees, priorSameHashBatch] = await Promise.all([
-    prisma.device.findMany({ where: { organizationId: input.organizationId } }),
-    prisma.employeeDeviceMapping.findMany({
-      where: { organizationId: input.organizationId, validTo: null },
-    }),
-    prisma.employee.findMany({
-      where: { organizationId: input.organizationId },
-      select: { id: true, employeeCode: true },
-    }),
-    prisma.importBatch.findFirst({
-      where: {
-        organizationId: input.organizationId,
-        fileHash,
-        stage: "COMPLETED",
-      },
-      select: { id: true, createdAt: true },
-    }),
-  ]);
+  // Preload devices, mappings, employees, and locked periods for preview validation
+  const [devices, mappings, employees, priorSameHashBatch, lockedPeriods] =
+    await Promise.all([
+      prisma.device.findMany({ where: { organizationId: input.organizationId } }),
+      prisma.employeeDeviceMapping.findMany({
+        where: { organizationId: input.organizationId, validTo: null },
+      }),
+      prisma.employee.findMany({
+        where: { organizationId: input.organizationId },
+        select: { id: true, employeeCode: true },
+      }),
+      prisma.importBatch.findFirst({
+        where: {
+          organizationId: input.organizationId,
+          fileHash,
+          stage: "COMPLETED",
+        },
+        select: { id: true, createdAt: true },
+      }),
+      prisma.attendancePeriod.findMany({
+        where: { organizationId: input.organizationId, lockState: "LOCKED" },
+        select: { dateFrom: true, dateTo: true },
+      }),
+    ]);
+
+  const lockedDatesSet = new Set<string>();
+  for (const lp of lockedPeriods) {
+    for (const d of enumerateDatesInclusive(
+      lp.dateFrom.toISOString().slice(0, 10),
+      lp.dateTo.toISOString().slice(0, 10),
+    )) {
+      lockedDatesSet.add(d);
+    }
+  }
 
   const devBySerial = new Map(
     devices
@@ -228,9 +314,15 @@ export async function createAndPreviewImportBatch(
   let validRows = 0;
   let invalidRows = 0;
   let duplicateRows = 0;
+  let crossSourceDuplicateRows = 0;
   let unknownEmployees = 0;
   let unknownDevices = 0;
   let missingTimestamps = 0;
+  let inPeriodRows = 0;
+  let beforePeriodRows = 0;
+  let afterPeriodRows = 0;
+  let lockedConflictCount = 0;
+  const unknownPinSet = new Set<string>();
   const affectedEmployees = new Set<string>();
   const affectedDates = new Set<string>();
   const seenFingerprintsInFile = new Set<string>();
@@ -253,17 +345,55 @@ export async function createAndPreviewImportBatch(
 
     const pin =
       readMappedField(r.cols, defaultMapping.pin) ??
-      (!Array.isArray(r.cols) ? r.cols.pin ?? r.cols.PIN ?? null : null);
+      (!Array.isArray(r.cols)
+        ? autoResolveObjectField(r.cols, [
+            "emp_code",
+            "pin",
+            "ac_no",
+            "ac-no.",
+            "badge_number",
+            "employee_code",
+            "userid",
+            "user_id",
+            "رقم البصمة",
+            "كود الموظف",
+          ])
+        : r.cols[0]?.trim() ?? null);
     const ts =
       readMappedField(r.cols, defaultMapping.timestamp) ??
-      (!Array.isArray(r.cols) ? r.cols.timestamp ?? r.cols.time ?? null : null);
+      (!Array.isArray(r.cols)
+        ? autoResolveObjectField(r.cols, [
+            "punch_time",
+            "timestamp",
+            "time",
+            "datetime",
+            "date/time",
+            "checktime",
+            "وقت البصمة",
+            "التاريخ والوقت",
+          ])
+        : r.cols[1]?.trim() ?? null);
     const rawStatus =
       readMappedField(r.cols, defaultMapping.rawStatus) ??
-      (!Array.isArray(r.cols) ? r.cols.status ?? null : null);
-    const verifyMethod = readMappedField(r.cols, defaultMapping.verifyMethod);
+      (!Array.isArray(r.cols)
+        ? autoResolveObjectField(r.cols, [
+            "punch_state",
+            "status",
+            "state",
+            "checktype",
+            "الحالة",
+          ])
+        : r.cols[2]?.trim() ?? null);
+    const verifyMethod =
+      readMappedField(r.cols, defaultMapping.verifyMethod) ??
+      (!Array.isArray(r.cols)
+        ? autoResolveObjectField(r.cols, ["verify_type", "verify", "sensorid"])
+        : r.cols[3]?.trim() ?? null);
     const deviceSerial =
       readMappedField(r.cols, defaultMapping.deviceSerial) ??
-      (!Array.isArray(r.cols) ? r.cols.device_serial ?? null : null);
+      (!Array.isArray(r.cols)
+        ? autoResolveObjectField(r.cols, ["terminal_sn", "device_serial", "sn"])
+        : null);
     const externalEventId = readMappedField(
       r.cols,
       defaultMapping.externalEventId,
@@ -290,12 +420,26 @@ export async function createAndPreviewImportBatch(
     }
 
     let occurredUtc: Date | null = null;
+    let occurredLocalYmd: string | null = null;
     if (ts) {
       try {
         occurredUtc = parseSourceTimestamp(ts, input.timezone).utc;
-        affectedDates.add(
-          formatLocalDate(utcToLocalParts(occurredUtc, input.timezone)),
+        occurredLocalYmd = formatLocalDate(
+          utcToLocalParts(occurredUtc, input.timezone),
         );
+        affectedDates.add(occurredLocalYmd);
+        if (input.coverageFromDate && input.coverageToDate) {
+          if (occurredLocalYmd < input.coverageFromDate) {
+            beforePeriodRows += 1;
+          } else if (occurredLocalYmd > input.coverageToDate) {
+            afterPeriodRows += 1;
+          } else {
+            inPeriodRows += 1;
+          }
+        }
+        if (lockedDatesSet.has(occurredLocalYmd)) {
+          lockedConflictCount += 1;
+        }
       } catch (err) {
         errors.push(err instanceof Error ? err.message : "Invalid timestamp");
       }
@@ -316,6 +460,7 @@ export async function createAndPreviewImportBatch(
       }
       if (!resolvedEmpId) {
         unknownEmployees += 1;
+        if (unknownPinSet.size < 25) unknownPinSet.add(pin);
       } else {
         affectedEmployees.add(resolvedEmpId);
       }
@@ -347,13 +492,19 @@ export async function createAndPreviewImportBatch(
             organizationId: input.organizationId,
             fingerprint,
           },
-          select: { id: true },
+          select: { id: true, sourceKind: true },
         });
         if (existingFp) {
-          status = priorSameHashBatch
-            ? "DUPLICATE_EXISTING"
-            : "CANDIDATE_DUPLICATE";
-          duplicateRows += 1;
+          if (existingFp.sourceKind !== "MANUAL_FILE_IMPORT") {
+            status = "CANDIDATE_DUPLICATE";
+            crossSourceDuplicateRows += 1;
+            duplicateRows += 1;
+          } else {
+            status = priorSameHashBatch
+              ? "DUPLICATE_EXISTING"
+              : "CANDIDATE_DUPLICATE";
+            duplicateRows += 1;
+          }
         } else {
           validRows += 1;
         }
@@ -379,15 +530,23 @@ export async function createAndPreviewImportBatch(
     });
   }
 
+  const outOfPeriodCount = beforePeriodRows + afterPeriodRows;
   const stats = {
     alreadyImportedFileBatchId: priorSameHashBatch?.id ?? null,
     totalRows: rawRows.length,
     validRows,
     invalidRows,
     duplicateRows,
+    crossSourceDuplicateRows,
     unknownEmployees,
+    unknownPinSamples: [...unknownPinSet],
     unknownDevices,
     missingTimestamps,
+    inPeriodRows,
+    beforePeriodRows,
+    afterPeriodRows,
+    outOfPeriodCount,
+    lockedConflictCount,
     affectedEmployeeCount: affectedEmployees.size,
     affectedDates: [...affectedDates].sort(),
   };
@@ -423,15 +582,30 @@ export async function createAndPreviewImportBatch(
     );
   }
 
+  // Persist customized import column mapping on the device when requested (§05)
+  if (input.saveDeviceProfile && input.defaultDeviceId && input.columnMapping) {
+    await prisma.device.update({
+      where: { id: input.defaultDeviceId },
+      data: {
+        importProfile: {
+          columnMapping: input.columnMapping,
+          format,
+          updatedAt: new Date().toISOString(),
+        } as Prisma.InputJsonValue,
+      },
+    });
+  }
+
   const batch = await prisma.importBatch.create({
     data: {
       organizationId: input.organizationId,
+      importSessionGroupId: input.importSessionGroupId ?? null,
       fileName: input.fileName,
       fileSize: buf.byteLength,
       fileHash,
       storagePath,
       detectedFormat: format,
-      templateId: input.templateId ?? null,
+      templateId: effectiveTemplateId,
       mapping: defaultMapping as Prisma.InputJsonValue,
       timezone: effectiveTz,
       defaultDeviceId: input.defaultDeviceId ?? null,
@@ -445,6 +619,8 @@ export async function createAndPreviewImportBatch(
       validRows,
       invalidRows,
       duplicateRows,
+      outOfPeriodCount,
+      lockedConflictCount,
       uploadedBy: actor.userId,
     },
   });
@@ -480,17 +656,12 @@ export async function confirmAndExecuteImportBatch(
     return { batchId: batch.id, insertedEvents: batch.insertedEvents, idempotentSkip: true };
   }
 
-  // Enforce active source = MANUAL_FILE_IMPORT before committing!
-  const active = await prisma.activeSourceConfiguration.findUnique({
-    where: { id: 1 },
-  });
-  if (!active || active.mode !== "MANUAL_FILE_IMPORT") {
-    throw new AppError(
-      "INACTIVE_SOURCE_REJECTED",
-      `Cannot commit manual file import while active source mode is '${active?.mode ?? "DISABLED"}'`,
-      409,
-    );
-  }
+  // §02, §05 & §08 Manual File Import is ALWAYS available alongside Automatic Sync
+  // (blocked only during explicit maintenance freeze or if manualImportEnabled = false)!
+  const authz = await authorizeAcquisitionIngestion(
+    prisma,
+    "MANUAL_FILE_IMPORT",
+  );
 
   await prisma.importBatch.update({
     where: { id: batch.id },
@@ -499,7 +670,7 @@ export async function confirmAndExecuteImportBatch(
       stage: "CONFIRMED",
       confirmedBy: actor.userId,
       confirmedAt: new Date(),
-      sourceConfigVersion: active.configVersion,
+      sourceConfigVersion: authz.configVersion,
     },
   });
 
@@ -563,23 +734,27 @@ export async function executeConfirmedImportBatch(
     if (rows.length === 0) break;
     cursor = rows[rows.length - 1]!.rowNumber;
 
-    // Skip rows whose exact fingerprint already exists from an overlapping batch
-    // so overlapping export date ranges NEVER inflate worked hours (§23.3)!
+    // Skip rows whose exact fingerprint already exists from an overlapping MANUAL_FILE_IMPORT batch,
+    // while allowing cross-method rows (e.g. ZKBIO_TIME -> MANUAL_FILE_IMPORT) through to `ingestRawPunchBatch`
+    // so §08 Cross-Method Reconciliation links CONFIRMED_DUPLICATE & preserves both sources' provenance!
     const fps = rows.map((r) => r.fingerprint).filter((x): x is string => Boolean(x));
-    const existingByFp =
+    const existingSameSourceByFp =
       fps.length > 0
         ? await prisma.rawPunchEvent.findMany({
             where: {
               organizationId: batch.organizationId,
+              sourceKind: "MANUAL_FILE_IMPORT",
               fingerprint: { in: fps },
             },
             select: { fingerprint: true, id: true },
           })
         : [];
-    const existingFpSet = new Set(existingByFp.map((e) => e.fingerprint));
+    const existingSameSourceFpSet = new Set(
+      existingSameSourceByFp.map((e) => e.fingerprint),
+    );
 
     const eventsToIngest = rows
-      .filter((r) => !existingFpSet.has(r.fingerprint ?? ""))
+      .filter((r) => !existingSameSourceFpSet.has(r.fingerprint ?? ""))
       .map((r) => {
         const p = r.parsed as Record<string, string | null>;
         return {
@@ -644,6 +819,27 @@ export async function executeConfirmedImportBatch(
     await processIngestedRawEvents({
       organizationId: batch.organizationId,
       rawEventIds: insertedIdsAll,
+    });
+  }
+
+  // Also trigger scoped recalculation across the declared coverage window so zero-punch days
+  // and cross-method provenance updates reflect the newly imported coverage!
+  if (batch.coverageFrom && batch.coverageTo) {
+    const covFromYmd = formatLocalDate(
+      utcToLocalParts(batch.coverageFrom, batch.timezone || "Africa/Cairo"),
+    );
+    const covToYmd = formatLocalDate(
+      utcToLocalParts(
+        new Date(batch.coverageTo.getTime() - 1000),
+        batch.timezone || "Africa/Cairo",
+      ),
+    );
+    await triggerEventDrivenRecalculation({
+      organizationId: batch.organizationId,
+      triggerReason: "MANUAL_IMPORT",
+      dateFrom: covFromYmd,
+      dateTo: covToYmd,
+      requestedBy: actorId ?? batch.confirmedBy ?? null,
     });
   }
 
@@ -753,4 +949,351 @@ export async function reverseImportBatch(
   });
 
   return { reversedBatchId: batch.id, recomputedEmployees: empIds.length };
+}
+
+// =============================================================================
+// §05, §08 & §16 Simplified Multi-Device File Import Session (Analyze & Confirm)
+// -----------------------------------------------------------------------------
+//  - Single unified session across configured hospital devices (IN-01 Entrance,
+//    OUT-01 Exit, plus any additional active devices).
+//  - Preserves boundary events outside `[periodStartDate, periodEndDate]` (such as
+//    Dec 16 02:00 checkouts closing Dec 15 overnight shifts!).
+//  - Warns clearly when an Entry or Exit counterpart device file is missing
+//    (keeping coverage PARTIAL so zero false absences or premature missing-outs occur!).
+//  - Protects locked periods and triggers immediate coalesced attendance calculation!
+// =============================================================================
+
+export const AnalyzeMultiDeviceImportSchema = z.object({
+  organizationId: z.string().uuid(),
+  periodStartDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  periodEndDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  timezone: z.string().default("Africa/Cairo"),
+  saveDeviceProfiles: z.boolean().default(true),
+  files: z
+    .array(
+      z.object({
+        deviceId: z.string().uuid(),
+        fileName: z.string().min(1).max(255),
+        contentBase64: z.string().min(1).max(36 * 1024 * 1024),
+        format: z
+          .enum(["AUTO", "DAT", "LOG", "TXT", "CSV", "XLSX"])
+          .default("AUTO"),
+        columnMapping: PreviewImportSchema.shape.columnMapping,
+      }),
+    )
+    .min(1)
+    .max(20),
+});
+
+export interface MultiDeviceImportWarning {
+  code:
+    | "MISSING_EXIT_DEVICE_FILE"
+    | "MISSING_ENTRANCE_DEVICE_FILE"
+    | "MISSING_OTHER_ACTIVE_DEVICE"
+    | "BOUNDARY_EVENTS_PRESERVED"
+    | "LOCKED_PERIOD_CONFLICT"
+    | "UNKNOWN_PINS_DETECTED"
+    | "IDENTICAL_FILE_REIMPORT"
+    | "CROSS_SOURCE_OVERLAP";
+  severity: "INFO" | "WARNING" | "CRITICAL";
+  deviceCode?: string;
+  count?: number;
+  samples?: string[];
+  messageEn: string;
+  messageAr: string;
+}
+
+export async function analyzeMultiDeviceImport(
+  actor: AuthenticatedActor,
+  rawInput: z.input<typeof AnalyzeMultiDeviceImportSchema>,
+) {
+  const input = AnalyzeMultiDeviceImportSchema.parse(rawInput);
+  if (input.periodEndDate < input.periodStartDate) {
+    throw new AppError(
+      "INVALID_PERIOD_RANGE",
+      "Period end date must be on or after period start date",
+      422,
+    );
+  }
+
+  const prisma = getPrisma();
+  const activeDevices = await prisma.device.findMany({
+    where: { organizationId: input.organizationId, isActive: true },
+    orderBy: { code: "asc" },
+  });
+  const devById = new Map(activeDevices.map((d) => [d.id, d]));
+
+  const sessionGroupId = crypto.randomUUID();
+  const uploadedDeviceIds = new Set(input.files.map((f) => f.deviceId));
+  const warnings: MultiDeviceImportWarning[] = [];
+
+  // Check missing counterpart devices (§05 & §16)
+  for (const dev of activeDevices) {
+    if (uploadedDeviceIds.has(dev.id)) continue;
+    if (dev.mode === "CHECK_OUT_ONLY" || dev.mode === "DEPARTMENT_EXIT") {
+      warnings.push({
+        code: "MISSING_EXIT_DEVICE_FILE",
+        severity: "WARNING",
+        deviceCode: dev.code,
+        messageEn: `Exit device ${dev.code} (${dev.name}) has no file selected. Coverage will remain PARTIAL and neither absence nor missing-checkout will be finalized until exit punches are imported.`,
+        messageAr: `لم يتم إرفاق ملف جهاز الانصراف ${dev.code} (${dev.name}). ستظل التغطية جزئية (PARTIAL) ولن يتم اعتماد الغياب أو عدم الانصراف نهائياً حتى يتم استيراد بيانات الخروج.`,
+      });
+    } else if (dev.mode === "CHECK_IN_ONLY" || dev.mode === "DEPARTMENT_ENTRY") {
+      warnings.push({
+        code: "MISSING_ENTRANCE_DEVICE_FILE",
+        severity: "WARNING",
+        deviceCode: dev.code,
+        messageEn: `Entrance device ${dev.code} (${dev.name}) has no file selected. Coverage will remain PARTIAL until entrance punches are imported.`,
+        messageAr: `لم يتم إرفاق ملف جهاز الحضور ${dev.code} (${dev.name}). ستظل التغطية جزئية (PARTIAL) حتى يتم استيراد بيانات الدخول.`,
+      });
+    } else {
+      warnings.push({
+        code: "MISSING_OTHER_ACTIVE_DEVICE",
+        severity: "INFO",
+        deviceCode: dev.code,
+        messageEn: `Active device ${dev.code} (${dev.name}) was not included in this import session.`,
+        messageAr: `الجهاز النشط ${dev.code} (${dev.name}) غير مرفق في جلسة الاستيراد الحالية.`,
+      });
+    }
+  }
+
+  const fileAnalyses: Array<{
+    batchId: string;
+    deviceId: string;
+    deviceCode: string;
+    deviceName: string;
+    deviceMode: string;
+    fileName: string;
+    format: string;
+    fileHash: string;
+    stats: Record<string, unknown>;
+  }> = [];
+
+  let totalRows = 0;
+  let totalValidRows = 0;
+  let totalInvalidRows = 0;
+  let totalDuplicateRows = 0;
+  let totalCrossSourceOverlap = 0;
+  let totalOutOfPeriod = 0;
+  let totalAfterPeriodBoundary = 0;
+  let totalBeforePeriodBoundary = 0;
+  let totalLockedConflicts = 0;
+  let totalUnknownEmployees = 0;
+  const allUnknownPinSamples = new Set<string>();
+
+  for (const fileItem of input.files) {
+    const dev =
+      devById.get(fileItem.deviceId) ??
+      (await prisma.device.findUnique({ where: { id: fileItem.deviceId } }));
+    if (!dev || dev.organizationId !== input.organizationId) {
+      throw new AppError(
+        "NOT_FOUND",
+        `Device not found for uploaded file '${fileItem.fileName}'`,
+        404,
+      );
+    }
+
+    const preview = await createAndPreviewImportBatch(actor, {
+      organizationId: input.organizationId,
+      importSessionGroupId: sessionGroupId,
+      saveDeviceProfile: input.saveDeviceProfiles,
+      fileName: fileItem.fileName,
+      contentBase64: fileItem.contentBase64,
+      format: fileItem.format,
+      timezone: dev.timezone || input.timezone,
+      defaultDeviceId: dev.id,
+      coverageFromDate: input.periodStartDate,
+      coverageToDate: input.periodEndDate,
+      coverageDeviceIds: [dev.id],
+      columnMapping: fileItem.columnMapping,
+    });
+
+    const st = preview.stats;
+    totalRows += st.totalRows;
+    totalValidRows += st.validRows;
+    totalInvalidRows += st.invalidRows;
+    totalDuplicateRows += st.duplicateRows;
+    totalCrossSourceOverlap += st.crossSourceDuplicateRows;
+    totalOutOfPeriod += st.outOfPeriodCount;
+    totalAfterPeriodBoundary += st.afterPeriodRows;
+    totalBeforePeriodBoundary += st.beforePeriodRows;
+    totalLockedConflicts += st.lockedConflictCount;
+    totalUnknownEmployees += st.unknownEmployees;
+    for (const pin of st.unknownPinSamples) {
+      if (allUnknownPinSamples.size < 25) allUnknownPinSamples.add(pin);
+    }
+
+    if (st.alreadyImportedFileBatchId) {
+      warnings.push({
+        code: "IDENTICAL_FILE_REIMPORT",
+        severity: "WARNING",
+        deviceCode: dev.code,
+        messageEn: `File '${fileItem.fileName}' for ${dev.code} has the exact same SHA-256 hash as an already completed import batch and will be safely deduplicated.`,
+        messageAr: `الملف '${fileItem.fileName}' للجهاز ${dev.code} مطابق تماماً لملف تم استيراده مسبقاً وسيتم منع تكراره تلقائياً.`,
+      });
+    }
+
+    fileAnalyses.push({
+      batchId: preview.batchId,
+      deviceId: dev.id,
+      deviceCode: dev.code,
+      deviceName: dev.name,
+      deviceMode: dev.mode,
+      fileName: fileItem.fileName,
+      format: preview.format,
+      fileHash: preview.fileHash,
+      stats: st as unknown as Record<string, unknown>,
+    });
+  }
+
+  if (totalOutOfPeriod > 0) {
+    warnings.push({
+      code: "BOUNDARY_EVENTS_PRESERVED",
+      severity: "INFO",
+      count: totalOutOfPeriod,
+      messageEn: `${totalOutOfPeriod} valid transaction(s) fall outside [${input.periodStartDate} → ${input.periodEndDate}] (${totalBeforePeriodBoundary} before, ${totalAfterPeriodBoundary} after) and WILL BE PRESERVED so overnight/extended sessions close accurately without losing boundary punches.`,
+      messageAr: `يوجد ${totalOutOfPeriod} حركة خارج النطاق المحدد [${input.periodStartDate} ← ${input.periodEndDate}] (${totalBeforePeriodBoundary} قبل الفترة، ${totalAfterPeriodBoundary} بعد الفترة) وسيتم الاحتفاظ بها لضمان إغلاق الورديات الليلية والممتدة دون فقدان بصمات الحدود.`,
+    });
+  }
+
+  if (totalLockedConflicts > 0) {
+    warnings.push({
+      code: "LOCKED_PERIOD_CONFLICT",
+      severity: "CRITICAL",
+      count: totalLockedConflicts,
+      messageEn: `${totalLockedConflicts} transaction(s) fall within a LOCKED attendance period. Locked attendance results will NOT be overwritten; any discrepancies will be routed to the post-lock review queue.`,
+      messageAr: `يوجد ${totalLockedConflicts} حركة تقع داخل فترة حضور مقفلة ومعتمدة. لن يتم تعديل النتائج المقفلة تلقائياً، وسيتم تسجيل أي فروق في قائمة مراجعة ما بعد الإقفال.`,
+    });
+  }
+
+  if (totalUnknownEmployees > 0) {
+    warnings.push({
+      code: "UNKNOWN_PINS_DETECTED",
+      severity: "WARNING",
+      count: totalUnknownEmployees,
+      samples: [...allUnknownPinSamples],
+      messageEn: `${totalUnknownEmployees} row(s) use unmapped device PINs (${[...allUnknownPinSamples].slice(0, 8).join(", ")}). They will be safely quarantined and automatically recovered once PIN mappings are added.`,
+      messageAr: `يوجد ${totalUnknownEmployees} سجل بأرقام بصمة غير مربوطة بموظفين (${[...allUnknownPinSamples].slice(0, 8).join("، ")}). سيتم حفظها بأمان في الحجر واستعادتها تلقائياً فور ربط أرقام البصمة.`,
+    });
+  }
+
+  if (totalCrossSourceOverlap > 0) {
+    warnings.push({
+      code: "CROSS_SOURCE_OVERLAP",
+      severity: "INFO",
+      count: totalCrossSourceOverlap,
+      messageEn: `${totalCrossSourceOverlap} transaction(s) match records already received via Automatic ZKBio Time Sync. Both provenance records will be preserved with zero double-counting.`,
+      messageAr: `تتطابق ${totalCrossSourceOverlap} حركة مع سجلات مستلمة مسبقاً عبر المزامنة التلقائية (ZKBio Time). سيتم حفظ مصدر الطريقتين معاً دون أي ازدواج في حساب الساعات.`,
+    });
+  }
+
+  return {
+    importSessionGroupId: sessionGroupId,
+    periodStartDate: input.periodStartDate,
+    periodEndDate: input.periodEndDate,
+    batchIds: fileAnalyses.map((f) => f.batchId),
+    files: fileAnalyses,
+    summary: {
+      filesCount: fileAnalyses.length,
+      totalRows,
+      validRows: totalValidRows,
+      invalidRows: totalInvalidRows,
+      duplicateRows: totalDuplicateRows,
+      crossSourceOverlapRows: totalCrossSourceOverlap,
+      outOfPeriodBoundaryRows: totalOutOfPeriod,
+      lockedConflictRows: totalLockedConflicts,
+      unknownEmployeeRows: totalUnknownEmployees,
+      hasPartialDeviceCoverageWarning: warnings.some(
+        (w) =>
+          w.code === "MISSING_EXIT_DEVICE_FILE" ||
+          w.code === "MISSING_ENTRANCE_DEVICE_FILE",
+      ),
+    },
+    warnings,
+  };
+}
+
+export const ConfirmMultiDeviceImportSchema = z.object({
+  organizationId: z.string().uuid(),
+  importSessionGroupId: z.string().uuid().optional(),
+  batchIds: z.array(z.string().uuid()).min(1).max(20),
+});
+
+export async function confirmMultiDeviceImport(
+  actor: AuthenticatedActor,
+  input: z.infer<typeof ConfirmMultiDeviceImportSchema>,
+) {
+  const prisma = getPrisma();
+  await authorizeAcquisitionIngestion(prisma, "MANUAL_FILE_IMPORT");
+
+  const results: Array<{
+    batchId: string;
+    insertedEvents: number;
+    deduplicatedWholeFileAgainstBatchId?: string;
+  }> = [];
+
+  let totalInserted = 0;
+  const allAffectedDates: string[] = [];
+
+  for (const batchId of input.batchIds) {
+    const batch = await prisma.importBatch.findUnique({ where: { id: batchId } });
+    if (!batch || batch.organizationId !== input.organizationId) {
+      throw new AppError("NOT_FOUND", `Import batch ${batchId} not found`, 404);
+    }
+    const st = (batch.stats ?? {}) as { affectedDates?: string[] };
+    if (Array.isArray(st.affectedDates)) {
+      allAffectedDates.push(...st.affectedDates);
+    }
+    if (batch.coverageFrom && batch.coverageTo) {
+      allAffectedDates.push(
+        formatLocalDate(
+          utcToLocalParts(batch.coverageFrom, batch.timezone || "Africa/Cairo"),
+        ),
+        formatLocalDate(
+          utcToLocalParts(
+            new Date(batch.coverageTo.getTime() - 1000),
+            batch.timezone || "Africa/Cairo",
+          ),
+        ),
+      );
+    }
+    const execRes = await confirmAndExecuteImportBatch(actor, batchId);
+    totalInserted += execRes.insertedEvents;
+    results.push(execRes);
+  }
+
+  // Final coalesced multi-device recalculation across the entire imported date span
+  // (including boundary dates outside the selected period so overnight sessions close cleanly!)
+  let recalculation = null;
+  if (allAffectedDates.length > 0) {
+    const sorted = [...new Set(allAffectedDates)].sort();
+    recalculation = await triggerEventDrivenRecalculation({
+      organizationId: input.organizationId,
+      triggerReason: "MANUAL_IMPORT",
+      dateFrom: sorted[0]!,
+      dateTo: sorted[sorted.length - 1]!,
+      requestedBy: actor.userId,
+    });
+  }
+
+  await recordAudit({
+    organizationId: input.organizationId,
+    actorId: actor.userId,
+    action: "manual_import.multi_device_confirm",
+    entityType: "ImportBatch",
+    entityId: input.importSessionGroupId ?? input.batchIds[0],
+    after: {
+      batchIds: input.batchIds,
+      totalInserted,
+      recalculation,
+    },
+  });
+
+  return {
+    importSessionGroupId: input.importSessionGroupId ?? null,
+    batchesCompleted: results.length,
+    totalInsertedEvents: totalInserted,
+    batches: results,
+    recalculation,
+  };
 }

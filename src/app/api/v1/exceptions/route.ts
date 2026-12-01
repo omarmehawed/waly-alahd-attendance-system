@@ -3,9 +3,11 @@ import { apiHandler } from "@/shared/api/kit";
 import {
   actOnExceptions,
   ActOnExceptionSchema,
+  applyDirectAuthorizedCorrection,
   CreateAdjustmentRequestSchema,
   decideApprovalRequest,
   DecideApprovalStepSchema,
+  DirectAuthorizedCorrectionSchema,
   submitAdjustmentRequest,
 } from "@/modules/exceptions/service";
 import { getPrisma } from "@/infrastructure/db/prisma";
@@ -66,6 +68,10 @@ export const POST = apiHandler(
         op: z.literal("DECIDE_APPROVAL"),
         data: DecideApprovalStepSchema,
       }),
+      z.object({
+        op: z.literal("DIRECT_CORRECTION"),
+        data: DirectAuthorizedCorrectionSchema,
+      }),
     ]),
   },
   async ({ actor, body }) => {
@@ -76,6 +82,10 @@ export const POST = apiHandler(
     if (body.op === "SUBMIT_ADJUSTMENT") {
       assertPermission(actor, "corrections:request");
       return submitAdjustmentRequest(actor, body.data);
+    }
+    if (body.op === "DIRECT_CORRECTION") {
+      assertPermission(actor, "corrections:approve");
+      return applyDirectAuthorizedCorrection(actor, body.data);
     }
     assertPermission(actor, "corrections:approve");
     return decideApprovalRequest(actor, body.data);

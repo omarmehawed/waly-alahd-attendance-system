@@ -173,10 +173,15 @@ describe("P0 Database Invariants & §18 Early End-to-End Vertical Slice", () => 
       },
     });
 
-    // 3. Ensure DISABLED source rejects ingestion!
+    // 3. Ensure maintenance lock / disabled manualImportEnabled rejects ingestion!
     await prisma.activeSourceConfiguration.update({
       where: { id: 1 },
-      data: { mode: "DISABLED", configVersion: 1 },
+      data: {
+        mode: "DISABLED",
+        manualImportEnabled: false,
+        autoSyncEnabled: false,
+        configVersion: 1,
+      },
     });
     await expect(
       ingestRawPunchBatch([
@@ -190,12 +195,18 @@ describe("P0 Database Invariants & §18 Early End-to-End Vertical Slice", () => 
           payload: { line: 1 },
         },
       ]),
-    ).rejects.toThrow(/DISABLED/);
+    ).rejects.toThrow(/DISABLED|not enabled/i);
 
-    // 4. Activate MANUAL_FILE_IMPORT (configVersion = 2) and reject ADMS_PUSH!
+    // 4. Enable complementary MANUAL_FILE_IMPORT (configVersion = 2) and verify retired ADMS_PUSH is rejected!
     await prisma.activeSourceConfiguration.update({
       where: { id: 1 },
-      data: { mode: "MANUAL_FILE_IMPORT", configVersion: 2 },
+      data: {
+        mode: "MANUAL_FILE_IMPORT",
+        manualImportEnabled: true,
+        autoSyncEnabled: false,
+        admsRetired: true,
+        configVersion: 2,
+      },
     });
     await expect(
       ingestRawPunchBatch([
@@ -209,7 +220,7 @@ describe("P0 Database Invariants & §18 Early End-to-End Vertical Slice", () => 
           payload: {},
         },
       ]),
-    ).rejects.toThrow(/inactive/i);
+    ).rejects.toThrow(/retired|inactive/i);
 
     // 5. Declare Data Coverage (`RECEIVED` first on 2026-11-10 & 2026-11-11)
     await prisma.dataCoverageSegment.create({

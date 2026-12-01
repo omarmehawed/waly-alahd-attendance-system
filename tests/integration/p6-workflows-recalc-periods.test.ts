@@ -133,6 +133,7 @@ describe("P6 Exceptions, Multi-Level Approvals, Recalculation Preview/Rollback &
       }),
       effectiveFrom: "2026-01-01",
       activateImmediately: true,
+      skipAutoRecalculation: true,
     });
     await assignAttendancePolicy(adminActor, {
       organizationId: org.id,
@@ -140,6 +141,7 @@ describe("P6 Exceptions, Multi-Level Approvals, Recalculation Preview/Rollback &
       scopeType: "ORGANIZATION",
       scopeId: org.id,
       effectiveFrom: "2026-01-01",
+      skipAutoRecalculation: true,
     });
 
     const prev = await previewRecalculation(adminActor, {

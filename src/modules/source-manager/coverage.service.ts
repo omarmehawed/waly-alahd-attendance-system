@@ -45,7 +45,14 @@ export async function getCoverageCalendar(params: {
     }),
     prisma.device.findMany({
       where: { organizationId: params.organizationId, status: "ACTIVE" },
-      select: { id: true, code: true, name: true, branchId: true, connectionState: true },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        mode: true,
+        branchId: true,
+        connectionState: true,
+      },
     }),
   ]);
 
@@ -53,15 +60,53 @@ export async function getCoverageCalendar(params: {
   const boundary = org?.businessDayBoundary ?? "00:00";
   const dates = enumerateDatesInclusive(params.dateFrom, params.dateTo);
 
-  const windows = segments.map((s) => ({
-    segmentId: s.id,
-    deviceId: s.deviceId,
-    branchId: s.branchId,
-    sourceKind: s.sourceKind,
-    rangeStartUtc: s.rangeStart.toISOString(),
-    rangeEndUtc: s.rangeEnd.toISOString(),
-    completeness: s.completeness,
-  }));
+  const entryOnlyIds = new Set(
+    devices
+      .filter((d) => d.mode === "CHECK_IN_ONLY" || d.mode === "DEPARTMENT_ENTRY")
+      .map((d) => d.id),
+  );
+  const exitOnlyIds = new Set(
+    devices
+      .filter((d) => d.mode === "CHECK_OUT_ONLY" || d.mode === "DEPARTMENT_EXIT")
+      .map((d) => d.id),
+  );
+  const hasSplitEntryExit = entryOnlyIds.size > 0 && exitOnlyIds.size > 0;
+
+  const windows = segments.map((s) => {
+    let completeness = s.completeness;
+    if (
+      hasSplitEntryExit &&
+      s.deviceId &&
+      (entryOnlyIds.has(s.deviceId) || exitOnlyIds.has(s.deviceId)) &&
+      (s.completeness === "RECEIVED" || s.completeness === "VERIFIED_COMPLETE")
+    ) {
+      const counterpartSet = entryOnlyIds.has(s.deviceId)
+        ? exitOnlyIds
+        : entryOnlyIds;
+      const hasCounterpart = segments.some(
+        (other) =>
+          other.id !== s.id &&
+          (other.completeness === "RECEIVED" ||
+            other.completeness === "VERIFIED_COMPLETE") &&
+          (other.deviceId === null ||
+            (other.deviceId !== null && counterpartSet.has(other.deviceId))) &&
+          other.rangeEnd > s.rangeStart &&
+          other.rangeStart < s.rangeEnd,
+      );
+      if (!hasCounterpart) {
+        completeness = "PARTIAL";
+      }
+    }
+    return {
+      segmentId: s.id,
+      deviceId: s.deviceId,
+      branchId: s.branchId,
+      sourceKind: s.sourceKind,
+      rangeStartUtc: s.rangeStart.toISOString(),
+      rangeEndUtc: s.rangeEnd.toISOString(),
+      completeness,
+    };
+  });
 
   const dailyCoverage = dates.map((ymd) => {
     const { startUtc, endUtc } = localDateToHalfOpenUtc(ymd, tz, boundary);
@@ -191,6 +236,9 @@ export async function confirmDataCoverageCompleteness(
           requestedBy: actor.userId,
         },
       });
+      const evalTime = new Date(
+        Math.max(Date.now(), rangeEnd.getTime() + 4 * 3600_000),
+      );
       for (const e of employees) {
         await processEmployeeAttendanceWindow({
           organizationId: input.organizationId,
@@ -198,6 +246,7 @@ export async function confirmDataCoverageCompleteness(
           dateFrom: input.dateFrom,
           dateTo: input.dateTo,
           calculationRunId: run.id,
+          evaluationTime: evalTime,
         });
         recalculatedEmployees += 1;
       }

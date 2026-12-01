@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { getPrisma } from "@/infrastructure/db/prisma";
 import { enqueueInPrismaTx, QUEUES } from "@/infrastructure/queue/boss";
+import {
+  processIngestedBatchInlineIfBounded,
+  triggerEventDrivenRecalculation,
+} from "@/modules/attendance-engine/auto-recalculate.service";
 import { recordAudit } from "@/modules/audit/service";
 import {
   assertEmployeeAccess,
@@ -40,9 +44,18 @@ export const CreateStandaloneEmployeeSchema = z.object({
   managerEmployeeId: z.string().uuid().nullable().optional(),
   hireDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   calendarId: z.string().uuid().nullable().optional(),
-  workMode: z.enum(["SCHEDULED_ROSTER", "FLEXIBLE", "OPEN"]).optional(),
+  workMode: z
+    .enum(["FIXED_HOURS", "SCHEDULED_ROSTER", "FLEXIBLE", "OPEN"])
+    .optional(),
   rosterGroupId: z.string().uuid().nullable().optional(),
   scheduleEffectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  fixedStartLocal: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
+  fixedEndLocal: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
+  workingDays: z.array(z.number().int().min(0).max(6)).optional(),
+  graceInMinutes: z.number().int().min(0).max(240).nullable().optional(),
+  graceOutMinutes: z.number().int().min(0).max(240).nullable().optional(),
+  maxSessionHours: z.number().int().min(1).max(48).nullable().optional(),
+  rollingWindowHours: z.number().int().min(8).max(48).nullable().optional(),
   requiredDailySeconds: z.number().int().min(0).max(86_400).nullable().optional(),
   requiredWeeklySeconds: z.number().int().min(0).max(604_800).nullable().optional(),
   requiredMonthlySeconds: z.number().int().min(0).max(2_678_400).nullable().optional(),
@@ -62,6 +75,13 @@ export const UpdateEmployeeSchema = z.object({
   isActive: z.boolean().optional(),
   calendarId: z.string().uuid().nullable().optional(),
   rosterGroupId: z.string().uuid().nullable().optional(),
+  fixedStartLocal: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
+  fixedEndLocal: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
+  workingDays: z.array(z.number().int().min(0).max(6)).optional(),
+  graceInMinutes: z.number().int().min(0).max(240).nullable().optional(),
+  graceOutMinutes: z.number().int().min(0).max(240).nullable().optional(),
+  maxSessionHours: z.number().int().min(1).max(48).nullable().optional(),
+  rollingWindowHours: z.number().int().min(8).max(48).nullable().optional(),
   requiredDailySeconds: z.number().int().min(0).max(86_400).nullable().optional(),
   requiredWeeklySeconds: z.number().int().min(0).max(604_800).nullable().optional(),
   requiredMonthlySeconds: z.number().int().min(0).max(2_678_400).nullable().optional(),
@@ -76,7 +96,7 @@ export async function listEmployeesPaginated(
     departmentId?: string;
     rosterGroupId?: string;
     employmentCategoryId?: string;
-    workMode?: "SCHEDULED_ROSTER" | "FLEXIBLE" | "OPEN";
+    workMode?: "FIXED_HOURS" | "SCHEDULED_ROSTER" | "FLEXIBLE" | "OPEN";
     statusFilter?: "all" | "active" | "inactive";
     search?: string;
     cursor?: string;
@@ -236,6 +256,13 @@ export async function createStandaloneEmployee(
         workMode,
         rosterGroupId: input.rosterGroupId ?? null,
         scheduleEffectiveFrom: effectiveDateObj,
+        fixedStartLocal: input.fixedStartLocal ?? null,
+        fixedEndLocal: input.fixedEndLocal ?? null,
+        workingDays: input.workingDays ?? [6, 0, 1, 2, 3],
+        graceInMinutes: input.graceInMinutes ?? null,
+        graceOutMinutes: input.graceOutMinutes ?? null,
+        maxSessionHours: input.maxSessionHours ?? null,
+        rollingWindowHours: input.rollingWindowHours ?? null,
         requiredDailySeconds: input.requiredDailySeconds ?? null,
         requiredWeeklySeconds: input.requiredWeeklySeconds ?? null,
         requiredMonthlySeconds: input.requiredMonthlySeconds ?? null,
@@ -252,6 +279,13 @@ export async function createStandaloneEmployee(
         workMode,
         rosterGroupId: emp.rosterGroupId,
         calendarId: emp.calendarId,
+        fixedStartLocal: emp.fixedStartLocal,
+        fixedEndLocal: emp.fixedEndLocal,
+        workingDays: emp.workingDays,
+        graceInMinutes: emp.graceInMinutes,
+        graceOutMinutes: emp.graceOutMinutes,
+        maxSessionHours: emp.maxSessionHours,
+        rollingWindowHours: emp.rollingWindowHours,
         requiredDailySeconds: emp.requiredDailySeconds,
         requiredWeeklySeconds: emp.requiredWeeklySeconds,
         requiredMonthlySeconds: emp.requiredMonthlySeconds,
@@ -334,6 +368,27 @@ export async function updateEmployee(
         ...(input.calendarId !== undefined ? { calendarId: input.calendarId } : {}),
         ...(input.rosterGroupId !== undefined
           ? { rosterGroupId: input.rosterGroupId }
+          : {}),
+        ...(input.fixedStartLocal !== undefined
+          ? { fixedStartLocal: input.fixedStartLocal }
+          : {}),
+        ...(input.fixedEndLocal !== undefined
+          ? { fixedEndLocal: input.fixedEndLocal }
+          : {}),
+        ...(input.workingDays !== undefined
+          ? { workingDays: input.workingDays }
+          : {}),
+        ...(input.graceInMinutes !== undefined
+          ? { graceInMinutes: input.graceInMinutes }
+          : {}),
+        ...(input.graceOutMinutes !== undefined
+          ? { graceOutMinutes: input.graceOutMinutes }
+          : {}),
+        ...(input.maxSessionHours !== undefined
+          ? { maxSessionHours: input.maxSessionHours }
+          : {}),
+        ...(input.rollingWindowHours !== undefined
+          ? { rollingWindowHours: input.rollingWindowHours }
           : {}),
         ...(input.requiredDailySeconds !== undefined
           ? { requiredDailySeconds: input.requiredDailySeconds }
@@ -473,6 +528,7 @@ export async function createVersionedEmployeeMapping(
 
     // §12 Unmapped transaction recovery: re-enqueue quarantined raw events that match!
     let recoveredCount = 0;
+    let recoveredIds: string[] = [];
     if (input.recoverQuarantinedEvents) {
       const quarantined = await tx.rawPunchEvent.findMany({
         where: {
@@ -490,21 +546,39 @@ export async function createVersionedEmployeeMapping(
       });
 
       if (quarantined.length > 0) {
-        const ids = quarantined.map((q) => q.id);
+        recoveredIds = quarantined.map((q) => q.id);
         await tx.rawPunchEvent.updateMany({
-          where: { id: { in: ids } },
+          where: { id: { in: recoveredIds } },
           data: { processingStatus: "PENDING", lastError: null },
         });
         await enqueueInPrismaTx(tx, QUEUES.PROC_INGEST, {
           organizationId: input.organizationId,
-          rawEventIds: ids,
+          rawEventIds: recoveredIds,
           recoveredFromMappingId: created.id,
         });
-        recoveredCount = ids.length;
+        recoveredCount = recoveredIds.length;
       }
     }
 
-    return { mapping: created, recoveredCount };
+    return { mapping: created, recoveredCount, recoveredIds };
+  });
+
+  if (result.recoveredIds.length > 0) {
+    await processIngestedBatchInlineIfBounded({
+      organizationId: input.organizationId,
+      insertedEventIds: result.recoveredIds,
+      trigger: `PIN_MAPPING_RECOVERY:${result.mapping.id}`,
+    });
+  }
+
+  // §13 Event-driven automatic recalculation when PIN mapping changes
+  await triggerEventDrivenRecalculation({
+    organizationId: input.organizationId,
+    triggerReason: "PIN_MAPPING_CHANGE",
+    employeeIds: [input.employeeId],
+    dateFrom: validFrom.toISOString().slice(0, 10),
+    dateTo: validTo ? validTo.toISOString().slice(0, 10) : "2099-12-31",
+    requestedBy: actor.userId,
   });
 
   await recordAudit({
@@ -513,10 +587,10 @@ export async function createVersionedEmployeeMapping(
     action: "employee.mapping.create",
     entityType: "EmployeeDeviceMapping",
     entityId: result.mapping.id,
-    after: result,
+    after: { mapping: result.mapping, recoveredCount: result.recoveredCount },
   });
 
-  return result;
+  return { mapping: result.mapping, recoveredCount: result.recoveredCount };
 }
 
 export async function closeEmployeeMapping(
@@ -554,17 +628,33 @@ export async function closeEmployeeMapping(
     after: updated,
   });
 
+  await triggerEventDrivenRecalculation({
+    organizationId: existing.organizationId,
+    triggerReason: "PIN_MAPPING_CHANGE",
+    employeeIds: [existing.employeeId],
+    dateFrom: closeAt.toISOString().slice(0, 10),
+    dateTo: "2099-12-31",
+    requestedBy: actor.userId,
+  });
+
   return updated;
 }
 
 // -----------------------------------------------------------------------------
-// §03 & §05 Effective-Dated Employee Work Arrangement & Roster Mode Transitions
+// §14 Simplified 4 Employee Work Modes & Effective-Dated Transitions
 // -----------------------------------------------------------------------------
 export const ChangeWorkArrangementSchema = z.object({
-  workMode: z.enum(["SCHEDULED_ROSTER", "FLEXIBLE", "OPEN"]),
+  workMode: z.enum(["FIXED_HOURS", "SCHEDULED_ROSTER", "FLEXIBLE", "OPEN"]),
   policyId: z.string().uuid().nullable().optional(),
   rosterGroupId: z.string().uuid().nullable().optional(),
   calendarId: z.string().uuid().nullable().optional(),
+  fixedStartLocal: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
+  fixedEndLocal: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
+  workingDays: z.array(z.number().int().min(0).max(6)).optional(),
+  graceInMinutes: z.number().int().min(0).max(240).nullable().optional(),
+  graceOutMinutes: z.number().int().min(0).max(240).nullable().optional(),
+  maxSessionHours: z.number().int().min(1).max(48).nullable().optional(),
+  rollingWindowHours: z.number().int().min(8).max(48).nullable().optional(),
   requiredDailySeconds: z.number().int().min(0).max(86_400).nullable().optional(),
   requiredWeeklySeconds: z.number().int().min(0).max(604_800).nullable().optional(),
   requiredMonthlySeconds: z.number().int().min(0).max(2_678_400).nullable().optional(),
@@ -633,10 +723,38 @@ export async function changeEmployeeWorkArrangement(
         rosterGroupId: nextRosterGroupId,
         calendarId:
           input.calendarId !== undefined ? input.calendarId : existing.calendarId,
+        fixedStartLocal:
+          input.fixedStartLocal !== undefined
+            ? input.fixedStartLocal
+            : existing.fixedStartLocal,
+        fixedEndLocal:
+          input.fixedEndLocal !== undefined
+            ? input.fixedEndLocal
+            : existing.fixedEndLocal,
+        workingDays:
+          input.workingDays !== undefined ? input.workingDays : existing.workingDays,
+        graceInMinutes:
+          input.graceInMinutes !== undefined
+            ? input.graceInMinutes
+            : existing.graceInMinutes,
+        graceOutMinutes:
+          input.graceOutMinutes !== undefined
+            ? input.graceOutMinutes
+            : existing.graceOutMinutes,
+        maxSessionHours:
+          input.maxSessionHours !== undefined
+            ? input.maxSessionHours
+            : existing.maxSessionHours,
+        rollingWindowHours:
+          input.rollingWindowHours !== undefined
+            ? input.rollingWindowHours
+            : existing.rollingWindowHours,
         requiredDailySeconds:
           input.requiredDailySeconds !== undefined
             ? input.requiredDailySeconds
-            : existing.requiredDailySeconds,
+            : input.workMode === "OPEN"
+              ? 0
+              : existing.requiredDailySeconds,
         requiredWeeklySeconds:
           input.requiredWeeklySeconds !== undefined
             ? input.requiredWeeklySeconds
@@ -695,6 +813,27 @@ export async function changeEmployeeWorkArrangement(
         ...(input.calendarId !== undefined
           ? { calendarId: input.calendarId }
           : {}),
+        ...(input.fixedStartLocal !== undefined
+          ? { fixedStartLocal: input.fixedStartLocal }
+          : {}),
+        ...(input.fixedEndLocal !== undefined
+          ? { fixedEndLocal: input.fixedEndLocal }
+          : {}),
+        ...(input.workingDays !== undefined
+          ? { workingDays: input.workingDays }
+          : {}),
+        ...(input.graceInMinutes !== undefined
+          ? { graceInMinutes: input.graceInMinutes }
+          : {}),
+        ...(input.graceOutMinutes !== undefined
+          ? { graceOutMinutes: input.graceOutMinutes }
+          : {}),
+        ...(input.maxSessionHours !== undefined
+          ? { maxSessionHours: input.maxSessionHours }
+          : {}),
+        ...(input.rollingWindowHours !== undefined
+          ? { rollingWindowHours: input.rollingWindowHours }
+          : {}),
         ...(input.requiredDailySeconds !== undefined
           ? { requiredDailySeconds: input.requiredDailySeconds }
           : {}),
@@ -726,5 +865,15 @@ export async function changeEmployeeWorkArrangement(
     after: result.arrangement,
   });
 
-  return result;
+  // §13 Event-driven automatic scoped recalculation for retroactive/effective work-mode change
+  const recalc = await triggerEventDrivenRecalculation({
+    organizationId: existing.organizationId,
+    triggerReason: "WORK_MODE_CHANGE",
+    employeeIds: [employeeId],
+    dateFrom: input.effectiveFrom,
+    dateTo: "2099-12-31",
+    requestedBy: actor.userId,
+  });
+
+  return { ...result, recalculation: recalc };
 }

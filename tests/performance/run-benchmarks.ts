@@ -113,7 +113,6 @@ async function main() {
 
   for (const mode of [
     "DISABLED",
-    "ADMS_PUSH",
     "ZKBIO_TIME",
     "MANUAL_FILE_IMPORT",
   ] as const) {
@@ -136,11 +135,11 @@ async function main() {
   }
 
   // ---------------------------------------------------------------------------
-  // Benchmark 2: ADMS Heartbeat Flood (1, 2, 4, 6, 20 Devices) (§19.2)
+  // Benchmark 2: Retired ADMS Fast-Reject Zero-DB-Write Protection (1..20 Devices) (§03 & §19.2)
   // ---------------------------------------------------------------------------
   await switchActiveSource(benchActor, {
-    targetMode: "ADMS_PUSH",
-    reason: "ADMS heartbeat benchmark",
+    targetMode: "ZKBIO_TIME",
+    reason: "Complementary ZKBio + Manual Import benchmark",
   });
   admsState.invalidateAll();
 

@@ -1,0 +1,12 @@
+{
+  "name": "@waly-alahd/zkbio-local-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Installable Windows Service Local Sync Agent for ZKBio Time -> Waly Al Ahd Attendance Server",
+  "type": "module",
+  "scripts": {
+    "start": "npx tsx src/main.ts",
+    "service:install:win": "powershell -ExecutionPolicy Bypass -File ./scripts/install-windows-service.ps1",
+    "service:uninstall:win": "powershell -ExecutionPolicy Bypass -File ./scripts/uninstall-windows-service.ps1"
+  }
+}

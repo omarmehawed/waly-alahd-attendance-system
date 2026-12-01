@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import {
   DataCard,
   StatCard,
@@ -66,7 +66,7 @@ interface FlexibleEmpRow {
   employeeCode: string;
   fullName: string;
   fullNameAr: string | null;
-  workMode: "FLEXIBLE" | "OPEN";
+  workMode: "FIXED_HOURS" | "FLEXIBLE" | "OPEN";
   department: { id: string; code: string; nameEn: string; nameAr: string } | null;
   policy: { id: string; code: string; name: string; nameAr: string | null } | null;
   todayStatus: string;
@@ -105,6 +105,8 @@ export function SplitScreenRosterBoard({
   departments: Array<{ id: string; code: string; nameEn: string; nameAr: string }>;
   onTemplatesLoaded?: (templates: RosterShiftTemplate[]) => void;
 }) {
+  const locale = useLocale();
+  const isAr = locale === "ar";
   const t = useTranslations("shifts");
   const te = useTranslations("employees");
   const tc = useTranslations("common");
@@ -113,8 +115,8 @@ export function SplitScreenRosterBoard({
 
   const todayYmd = new Date().toISOString().slice(0, 10);
 
-  // View & Date Window Controls (§05)
-  const [viewMode, setViewMode] = useState<"WEEKLY" | "MONTHLY" | "CUSTOM">("WEEKLY");
+  // View & Date Window Controls (§15 Default Monthly Roster Board!)
+  const [viewMode, setViewMode] = useState<"WEEKLY" | "MONTHLY" | "CUSTOM">("MONTHLY");
   const [anchorDate, setAnchorDate] = useState(todayYmd);
   const [customToDate, setCustomToDate] = useState(() => addDaysClient(todayYmd, 13));
 
@@ -399,6 +401,7 @@ export function SplitScreenRosterBoard({
               organizationId: orgId,
               employeeId: emp.id,
               businessDate: ymd,
+              publishImmediately: true,
             },
           }),
         }).then((r) => r.json());
@@ -423,6 +426,7 @@ export function SplitScreenRosterBoard({
               businessDate: ymd,
               shiftTemplateId: tplId,
               mode: "REPLACE",
+              publishImmediately: true,
             },
           }),
         }).then((r) => r.json());
@@ -449,12 +453,11 @@ export function SplitScreenRosterBoard({
       requiredHours: 8,
       leaveTypeId: leaveTypes[0]?.id ?? "",
       note: "",
-      publishImmediately: false,
+      publishImmediately: true,
     });
   }
 
-  async function submitCellEditor(e: FormEvent) {
-    e.preventDefault();
+  async function submitCellEditorWithMode(publishImmediately: boolean) {
     if (!cellEditor || !orgId) return;
     setSubmitting(true);
     try {
@@ -468,7 +471,7 @@ export function SplitScreenRosterBoard({
           shiftTemplateId: cellEditor.shiftTemplateId,
           mode: cellEditor.mode,
           note: cellEditor.note || undefined,
-          publishImmediately: cellEditor.publishImmediately,
+          publishImmediately,
         };
       } else if (cellEditor.tab === "CUSTOM") {
         payload = {
@@ -483,7 +486,7 @@ export function SplitScreenRosterBoard({
           requiredSeconds: Math.round(cellEditor.requiredHours * 3600),
           mode: cellEditor.mode,
           note: cellEditor.note || undefined,
-          publishImmediately: cellEditor.publishImmediately,
+          publishImmediately,
         };
       } else if (cellEditor.tab === "DAY_OFF") {
         payload = {
@@ -492,7 +495,7 @@ export function SplitScreenRosterBoard({
           employeeId: cellEditor.employee.id,
           businessDate: cellEditor.businessDate,
           note: cellEditor.note || undefined,
-          publishImmediately: cellEditor.publishImmediately,
+          publishImmediately,
         };
       } else if (cellEditor.tab === "FLEXIBLE") {
         payload = {
@@ -502,7 +505,7 @@ export function SplitScreenRosterBoard({
           businessDate: cellEditor.businessDate,
           requiredSeconds: Math.round(cellEditor.requiredHours * 3600),
           note: cellEditor.note || undefined,
-          publishImmediately: cellEditor.publishImmediately,
+          publishImmediately,
         };
       } else {
         payload = {
@@ -525,12 +528,26 @@ export function SplitScreenRosterBoard({
         toast("error", res.error?.message ?? tc("operationFailed"));
         return;
       }
-      toast("success", tc("operationSucceeded"));
+      toast(
+        "success",
+        publishImmediately
+          ? isAr
+            ? "تم حفظ وتطبيق الوردية وإعادة احتساب الحضور تلقائياً"
+            : "Saved, published, and recalculated attendance automatically"
+          : isAr
+            ? "تم حفظ الوردية كمسودة تخطيط (لن تطبق على الحضور حتى النشر)"
+            : "Saved as planning draft (will not affect attendance until published)",
+      );
       setCellEditor(null);
       await loadWorkspace();
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function submitCellEditor(e: FormEvent) {
+    e.preventDefault();
+    await submitCellEditorWithMode(cellEditor?.publishImmediately ?? true);
   }
 
   async function removeSingleAssignment(assignmentId: string) {
@@ -639,9 +656,15 @@ export function SplitScreenRosterBoard({
     };
   }
 
-  async function runBulkSchedule(dryRunPreview: boolean) {
+  async function runBulkSchedule(
+    dryRunPreview: boolean,
+    overridePublishImmediately?: boolean,
+  ) {
     const body = buildBulkPayload(dryRunPreview);
     if (!body) return;
+    if (overridePublishImmediately !== undefined) {
+      body.publishImmediately = overridePublishImmediately;
+    }
     setSubmitting(true);
     try {
       const res = await fetch("/api/v1/shifts", {
@@ -831,6 +854,29 @@ export function SplitScreenRosterBoard({
           tone={summary.lockedDates.length > 0 ? "rose" : "slate"}
         />
       </div>
+
+      {/* §15 Prominent Warning Banner When Unpublished Drafts Exist */}
+      {summary.draftCount > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3 no-print">
+          <span>
+            <strong>
+              {isAr
+                ? `تنبيه هام: يوجد ${summary.draftCount} وردية محفوظة كمسودة غير منشورة في هذه الفترة. `
+                : `Important: ${summary.draftCount} unpublished draft shift assignment(s) exist in this period. `}
+            </strong>
+            {isAr
+              ? "مسودات الجدول مخصصة للتخطيط المسبق فقط ولن تدخل في احتساب الحضور الفعلي حتى يتم نشرها وتطبيقها."
+              : "Draft schedules are for planning only and do NOT affect attendance calculation until published and applied."}
+          </span>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => void openPublishModal()}
+          >
+            {isAr ? "نشر وتطبيق المسودات الآن" : "Publish & Apply Drafts Now"}
+          </Button>
+        </div>
+      )}
 
       {/* Unified Period, Filter, Stamp & Action Bar (§05 & §08) */}
       <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs space-y-3 no-print">
@@ -1473,7 +1519,7 @@ export function SplitScreenRosterBoard({
       </DataCard>
 
       {/* =================================================================== */}
-      {/* COMPLETE ROSTER CELL EDITOR MODAL (§06)                             */}
+      {/* COMPLETE ROSTER CELL EDITOR MODAL (§06 & §15 Save & Apply vs Draft) */}
       {/* =================================================================== */}
       <Modal
         open={Boolean(cellEditor)}
@@ -1485,7 +1531,29 @@ export function SplitScreenRosterBoard({
         }
         size="lg"
         loading={submitting}
-        onSubmit={submitCellEditor}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setCellEditor(null)}>
+              {tc("cancel")}
+            </Button>
+            {cellEditor?.tab !== "LEAVE" && (
+              <Button
+                variant="secondary"
+                loading={submitting}
+                onClick={() => void submitCellEditorWithMode(false)}
+              >
+                {isAr ? "حفظ كمسودة (Save Draft)" : "Save Draft"}
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              loading={submitting}
+              onClick={() => void submitCellEditorWithMode(true)}
+            >
+              {isAr ? "حفظ وتطبيق فوراً (Save and Apply)" : "Save and Apply"}
+            </Button>
+          </>
+        }
       >
         {cellEditor && (
           <div className="space-y-4">
@@ -1731,16 +1799,6 @@ export function SplitScreenRosterBoard({
                 }
               />
             </FormField>
-
-            {cellEditor.tab !== "LEAVE" && (
-              <Switch
-                checked={cellEditor.publishImmediately}
-                onChange={(v) =>
-                  setCellEditor({ ...cellEditor, publishImmediately: v })
-                }
-                label={t("publishImmediatelyLabel")}
-              />
-            )}
           </div>
         )}
       </Modal>
@@ -1775,11 +1833,21 @@ export function SplitScreenRosterBoard({
             >
               {t("previewImpactBtn")}
             </Button>
+            {bulkModal?.operation !== "BULK_CLEAR" && (
+              <Button
+                variant="secondary"
+                loading={submitting}
+                onClick={() => void runBulkSchedule(false, false)}
+              >
+                {isAr ? "حفظ كمسودة (Save Draft)" : "Save Draft"}
+              </Button>
+            )}
             <Button
+              variant="primary"
               loading={submitting}
-              onClick={() => void runBulkSchedule(false)}
+              onClick={() => void runBulkSchedule(false, true)}
             >
-              {tc("execute")}
+              {isAr ? "حفظ وتطبيق فوراً (Save and Apply)" : "Save and Apply"}
             </Button>
           </>
         }
@@ -2060,13 +2128,6 @@ export function SplitScreenRosterBoard({
                   setBulkModal({ ...bulkModal, replaceExisting: v })
                 }
                 label={t("replaceExistingShift")}
-              />
-              <Switch
-                checked={bulkModal.publishImmediately}
-                onChange={(v) =>
-                  setBulkModal({ ...bulkModal, publishImmediately: v })
-                }
-                label={t("publishImmediatelyLabel")}
               />
             </div>
 

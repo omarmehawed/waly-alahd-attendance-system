@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/infrastructure/db/prisma";
+import { triggerEventDrivenRecalculation } from "@/modules/attendance-engine/auto-recalculate.service";
 import { recordAudit } from "@/modules/audit/service";
 import type { AuthenticatedActor } from "@/security/rbac";
 import { AppError } from "@/shared/api/kit";
@@ -26,6 +27,7 @@ export const SavePolicySchema = z.object({
   effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default("2026-01-01"),
   effectiveTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   activateImmediately: z.boolean().default(true),
+  skipAutoRecalculation: z.boolean().optional(),
   changeNote: z.string().max(300).optional(),
 });
 
@@ -106,6 +108,17 @@ export async function saveAttendancePolicyVersion(
     after: saved,
   });
 
+  if (input.activateImmediately && !input.skipAutoRecalculation) {
+    await triggerEventDrivenRecalculation({
+      organizationId: input.organizationId,
+      triggerReason: "POLICY_CHANGE",
+      policyId: saved.policy.id,
+      dateFrom: input.effectiveFrom,
+      dateTo: input.effectiveTo ?? "2099-12-31",
+      requestedBy: actor.userId,
+    });
+  }
+
   return saved;
 }
 
@@ -123,6 +136,7 @@ export const AssignPolicySchema = z.object({
   scopeId: z.string().uuid(),
   effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default("2026-01-01"),
   effectiveTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  skipAutoRecalculation: z.boolean().optional(),
 });
 
 export async function assignAttendancePolicy(
@@ -176,6 +190,20 @@ export async function assignAttendancePolicy(
     after: created,
   });
 
+  if (!input.skipAutoRecalculation) {
+    await triggerEventDrivenRecalculation({
+      organizationId: input.organizationId,
+      triggerReason: "POLICY_CHANGE",
+      policyId: input.policyId,
+      ...(input.scopeType === "EMPLOYEE" ? { employeeIds: [input.scopeId] } : {}),
+      ...(input.scopeType === "DEPARTMENT" ? { departmentId: input.scopeId } : {}),
+      ...(input.scopeType === "BRANCH" ? { branchId: input.scopeId } : {}),
+      dateFrom: input.effectiveFrom,
+      dateTo: input.effectiveTo ?? "2099-12-31",
+      requestedBy: actor.userId,
+    });
+  }
+
   return created;
 }
 
@@ -218,6 +246,17 @@ export async function createTemporaryOverride(
     entityId: created.id,
     after: created,
   });
+
+  if (input.approveImmediately) {
+    await triggerEventDrivenRecalculation({
+      organizationId: input.organizationId,
+      triggerReason: "POLICY_CHANGE",
+      employeeIds: [input.employeeId],
+      dateFrom: input.dateFrom,
+      dateTo: input.dateTo,
+      requestedBy: actor.userId,
+    });
+  }
 
   return created;
 }

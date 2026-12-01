@@ -378,7 +378,7 @@ export async function validatePeriodPayrollReadiness(periodId: string) {
       where: {
         organizationId: period.organizationId,
         businessDate: { gte: period.dateFrom, lte: period.dateTo },
-        attendanceStatus: "INCOMPLETE",
+        attendanceStatus: { in: ["INCOMPLETE", "AWAITING_SHIFT"] },
       },
     }),
     prisma.attendanceResult.count({

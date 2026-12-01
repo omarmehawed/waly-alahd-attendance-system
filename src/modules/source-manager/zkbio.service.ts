@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { getPrisma } from "@/infrastructure/db/prisma";
 import { telemetry } from "@/infrastructure/telemetry/collector";
+import {
+  processIngestedBatchInlineIfBounded,
+  triggerEventDrivenRecalculation,
+} from "@/modules/attendance-engine/auto-recalculate.service";
 import { ingestRawPunchBatch } from "@/modules/raw-events/ingestion.service";
 import {
   decryptSecret,
@@ -10,7 +14,7 @@ import {
 import { AppError } from "@/shared/api/kit";
 
 // =============================================================================
-// §07 Source A: ZKBio Time Adapter & Signed Local Agent Batch Ingestion
+// §06 & §07 Automatic Synchronization: ZKBio Time Adapter & Windows Local Agent
 // -----------------------------------------------------------------------------
 //  - Uses documented BioTime 8.x/9.x REST API endpoints when testing direct
 //    connectivity; clearly reports compatibility limitations if unavailable
@@ -21,6 +25,9 @@ import { AppError } from "@/shared/api/kit";
 export const ZkbioAgentBatchPayloadSchema = z.object({
   organizationId: z.string().uuid(),
   checkpointCursor: z.string().min(1),
+  healthOnly: z.boolean().optional(),
+  pendingCount: z.number().int().min(0).optional(),
+  failedCount: z.number().int().min(0).optional(),
   rangeStartIso: z.string().datetime({ offset: true }).optional(),
   rangeEndIso: z.string().datetime({ offset: true }).optional(),
   transactions: z
@@ -82,6 +89,30 @@ export async function authenticateAndIngestZkbioAgentBatch(params: {
   telemetry.recordSourceRequest("ZKBIO_TIME");
 
   const parsed = ZkbioAgentBatchPayloadSchema.parse(JSON.parse(params.rawBody));
+
+  // §06 Low-frequency configurable health heartbeat — zero empty SyncRun writes!
+  if (parsed.healthOnly || parsed.transactions.length === 0) {
+    await prisma.localAgent.update({
+      where: { id: agent.id },
+      data: {
+        lastSeenAt: new Date(),
+        ...(parsed.pendingCount !== undefined
+          ? { bufferedCount: parsed.pendingCount }
+          : {}),
+      },
+    });
+    return {
+      received: 0,
+      inserted: 0,
+      redelivered: 0,
+      crossMethodReconciled: 0,
+      suspectedDuplicates: 0,
+      insertedEventIds: [] as string[],
+      acknowledgedCursor: parsed.checkpointCursor,
+      healthOnly: true,
+    };
+  }
+
   const zkbioSource = await prisma.integrationSource.findUnique({
     where: { kind: "ZKBIO_TIME" },
   });
@@ -170,6 +201,9 @@ export async function authenticateAndIngestZkbioAgentBatch(params: {
         data: {
           lastSeenAt: new Date(),
           lastUploadAt: new Date(),
+          ...(parsed.pendingCount !== undefined
+            ? { bufferedCount: parsed.pendingCount }
+            : {}),
         },
       });
 
@@ -184,8 +218,35 @@ export async function authenticateAndIngestZkbioAgentBatch(params: {
       });
     });
 
+    // §13 Event-driven automatic attendance calculation for newly synced punches
+    await processIngestedBatchInlineIfBounded({
+      organizationId: parsed.organizationId,
+      insertedEventIds: batchRes.insertedEventIds,
+      trigger: `AUTO_SYNC:AGENT:${agent.agentKeyPrefix}`,
+    });
+
+    // §08 If overlapping cross-method events were reconciled (e.g. Manual Import + Auto Sync),
+    // refresh derived AttendanceResult source provenance for the overlapping dates
+    if (batchRes.crossMethodReconciled > 0 && parsed.transactions.length > 0) {
+      const ymds = parsed.transactions
+        .map((t) => t.punch_time.slice(0, 10))
+        .filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s))
+        .sort();
+      if (ymds.length > 0) {
+        await triggerEventDrivenRecalculation({
+          organizationId: parsed.organizationId,
+          triggerReason: "AUTO_SYNC",
+          dateFrom: ymds[0]!,
+          dateTo: ymds[ymds.length - 1]!,
+        });
+      }
+    }
+
     telemetry.recordSyncLatency(Date.now() - syncStarted);
-    return batchRes;
+    return {
+      ...batchRes,
+      acknowledgedCursor: parsed.checkpointCursor,
+    };
   } catch (err) {
     await prisma.syncRun.update({
       where: { id: syncRun.id },

@@ -1,8 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import {
   PageHeader,
   DataCard,
@@ -60,6 +61,8 @@ interface RoleRow {
 }
 
 function SystemSettingsWorkspace() {
+  const locale = useLocale();
+  const isAr = locale === "ar";
   const t = useTranslations("settings");
   const ta = useTranslations("auth");
   const tc = useTranslations("common");
@@ -68,7 +71,7 @@ function SystemSettingsWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  const activeTab = searchParams.get("tab") ?? "general";
+  const activeTab = searchParams.get("tab") ?? "advanced";
   const setTab = (next: string) => {
     const p = new URLSearchParams(searchParams.toString());
     p.set("tab", next);
@@ -281,9 +284,13 @@ function SystemSettingsWorkspace() {
         value={activeTab}
         onChange={setTab}
         items={[
+          {
+            key: "advanced",
+            label: isAr
+              ? "الوحدات والإعدادات المتقدمة"
+              : "Advanced Settings & Governance",
+          },
           { key: "general", label: t("tabs.general") },
-          { key: "appearance", label: t("tabs.appearance") },
-          { key: "localization", label: t("tabs.localization") },
           { key: "users", label: t("tabs.users"), badge: users.length },
           { key: "roles", label: t("tabs.roles"), badge: roles.length },
           {
@@ -291,13 +298,122 @@ function SystemSettingsWorkspace() {
             label: t("tabs.permissions"),
             badge: permissionsCatalog.length,
           },
-          { key: "notifications", label: t("tabs.notifications") },
           { key: "security", label: t("tabs.security") },
+          { key: "localization", label: t("tabs.localization") },
+          { key: "appearance", label: t("tabs.appearance") },
+          { key: "notifications", label: t("tabs.notifications") },
         ]}
       />
 
       {loading ? (
         <Skeleton className="h-72 w-full" />
+      ) : activeTab === "advanced" ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[
+            {
+              href: "/biometric/devices",
+              titleAr: "أجهزة البصمة (IN-01 / OUT-01)",
+              titleEn: "Biometric Devices (IN-01 / OUT-01)",
+              descAr: "إدارة أجهزة الدخول والانصراف والأرقام التسلسلية وإعدادات الاتجاه.",
+              descEn: "Manage entrance & exit terminals, serial numbers, and directional modes.",
+            },
+            {
+              href: "/sources?tab=zkbioSync",
+              titleAr: "إعدادات المزامنة التلقائية (ZKBio Time)",
+              titleEn: "Automatic Sync & Local Agent",
+              descAr: "ربط برنامج ZKBio Time المحلي وتسجيل خدمة المزامنة على ويندوز.",
+              descEn: "Configure local ZKBio Time connection and Windows sync service credentials.",
+            },
+            {
+              href: "/workforce/policies",
+              titleAr: "سياسات الحضور وقواعد الاحتساب",
+              titleEn: "Attendance Policies & Rules",
+              descAr: "إدارة سياسات التأخير والإضافي ومحاكي القواعد المتقدم.",
+              descEn: "Configure grace periods, overtime rules, and deterministic rule builder.",
+            },
+            {
+              href: "/workforce/leaves",
+              titleAr: "الإجازات والعطلات الرسمية والتقويم",
+              titleEn: "Leaves, Holidays & Calendars",
+              descAr: "إدارة أيام العمل الرسمية والعطلات وطلبات الإجازات المعتمدة.",
+              descEn: "Manage official hospital holidays, work calendars, and approved leaves.",
+            },
+            {
+              href: "/organization/info",
+              titleAr: "بيانات المستشفى والفروع والأقسام",
+              titleEn: "Organization, Branches & Departments",
+              descAr: "الهيكل التنظيمي والمنطقة الزمنية وحدود يوم العمل.",
+              descEn: "Hospital hierarchy, branches, departments, and timezone settings.",
+            },
+            {
+              href: "/integrations/hospital-hr",
+              titleAr: "الربط مع نظام شؤون الموظفين (HMS)",
+              titleEn: "Hospital HR Integration",
+              descAr: "مزامنة بيانات الموظفين والأقسام مع نظام المستشفى الرئيسي.",
+              descEn: "Configure signed webhooks and employee directory sync with Hospital HR.",
+            },
+            {
+              href: "/admin/migration",
+              titleAr: "ترحيل البيانات التاريخية السابقة",
+              titleEn: "Historical Legacy Data Migration",
+              descAr: "استيراد وحفظ أرشيف الحضور السابق قبل 1 ديسمبر 2026.",
+              descEn: "Import and preserve historical attendance snapshots prior to Dec 1, 2026.",
+            },
+            {
+              href: "/processing/recalculation",
+              titleAr: "إعادة الاحتساب ومحاكي القواعد",
+              titleEn: "Manual Recalculation & Simulator",
+              descAr: "معاينة الفروق أو اختبار القواعد يدوياً عند الحاجة.",
+              descEn: "Preview calculation diffs, rollbacks, and rule simulations.",
+            },
+            {
+              href: "/admin/resources",
+              titleAr: "موارد الخادم وترشيد التكلفة",
+              titleEn: "System Resources & Cost Control",
+              descAr: "مراقبة المعالج والذاكرة وقاعدة البيانات والمهام الخلفية.",
+              descEn: "Monitor CPU, memory, DB pool, performance profiles, and background jobs.",
+            },
+            {
+              href: "/admin/backups",
+              titleAr: "النسخ الاحتياطي المشفر والاستعادة",
+              titleEn: "Encrypted Backups & Restore",
+              descAr: "إنشاء نسخ احتياطية مشفرة والتحقق من سلامتها قبل التحديثات.",
+              descEn: "Create and verify AES-256-GCM encrypted PostgreSQL backups.",
+            },
+            {
+              href: "/admin/audit-logs",
+              titleAr: "سجل المراجعة والتدقيق الأمني",
+              titleEn: "Immutable Audit Trail",
+              descAr: "مراجعة كافة العمليات والتعديلات بسلسلة تجزئة غير قابلة للتلاعب.",
+              descEn: "Inspect hash-chained administrative and attendance audit records.",
+            },
+            {
+              href: "/getting-started",
+              titleAr: "دليل التشغيل والتهيئة الأولية",
+              titleEn: "Setup Wizard & Operational Guide",
+              descAr: "خطوات الإعداد الموجهة وقائمة التحقق للإطلاق.",
+              descEn: "Guided operational workflow and launch readiness steps.",
+            },
+          ].map((card) => (
+            <Link
+              key={card.href}
+              href={card.href}
+              className="group rounded-xl border border-slate-200 bg-white p-5 shadow-2xs hover:border-emerald-500 hover:shadow-sm transition-all flex flex-col justify-between gap-3"
+            >
+              <div className="space-y-1.5">
+                <h3 className="text-sm font-bold text-slate-900 group-hover:text-emerald-700">
+                  {isAr ? card.titleAr : card.titleEn}
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {isAr ? card.descAr : card.descEn}
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-emerald-700">
+                {isAr ? "فتح الإعدادات ←" : "Open Module →"}
+              </span>
+            </Link>
+          ))}
+        </div>
       ) : activeTab === "users" ? (
         <DataCard title={t("tabs.users")}>
           <DataTable

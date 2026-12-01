@@ -1,11 +1,10 @@
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/infrastructure/db/prisma";
+import { triggerEventDrivenRecalculation } from "@/modules/attendance-engine/auto-recalculate.service";
 import { recordAudit } from "@/modules/audit/service";
-import { processEmployeeAttendanceWindow } from "@/modules/attendance-engine/processor.service";
-import type { AuthenticatedActor } from "@/security/rbac";
+import { assertPermission, type AuthenticatedActor } from "@/security/rbac";
 import { AppError } from "@/shared/api/kit";
-import { ENGINE_VERSION } from "@/shared/contracts/attendance";
 
 // =============================================================================
 // §19 Exceptions Center & §20 Manual Corrections + Multi-Level Approval Workflows
@@ -336,25 +335,13 @@ export async function decideApprovalRequest(
 
   if (adj && adj.kind !== "POST_LOCK_ADJUSTMENT") {
     const ymd = adj.businessDate.toISOString().slice(0, 10);
-    const run = await prisma.calculationRun.create({
-      data: {
-        organizationId: adj.organizationId,
-        kind: "RECALCULATION",
-        trigger: `APPROVED_ADJUSTMENT:${adj.id}`,
-        engineVersion: ENGINE_VERSION,
-        requestedBy: actor.userId,
-      },
-    });
-    await processEmployeeAttendanceWindow({
+    await triggerEventDrivenRecalculation({
       organizationId: adj.organizationId,
-      employeeId: adj.employeeId,
+      triggerReason: "APPROVED_ADJUSTMENT",
+      employeeIds: [adj.employeeId],
       dateFrom: ymd,
       dateTo: ymd,
-      calculationRunId: run.id,
-    });
-    await prisma.calculationRun.update({
-      where: { id: run.id },
-      data: { status: "SUCCEEDED", employeesTotal: 1, employeesDone: 1, completedAt: new Date() },
+      requestedBy: actor.userId,
     });
   }
 
@@ -368,4 +355,124 @@ export async function decideApprovalRequest(
   });
 
   return { status: "APPROVED" };
+}
+
+/**
+ * §20 Authorized Inline Attendance Correction:
+ * Allows authorized HR/Admin actors to directly add a missing check-in, missing check-out,
+ * manual session, or approved overtime from the Attendance page with full audit trail
+ * and immediate automatic scoped recalculation (routing to pending POST_LOCK_ADJUSTMENT
+ * if the target business date is inside a LOCKED period).
+ */
+export const DirectAuthorizedCorrectionSchema = CreateAdjustmentRequestSchema.extend({
+  resolveOpenExceptionsForDay: z.boolean().default(true),
+});
+
+export async function applyDirectAuthorizedCorrection(
+  actor: AuthenticatedActor,
+  input: z.infer<typeof DirectAuthorizedCorrectionSchema>,
+) {
+  assertPermission(actor, "corrections:approve", {
+    organizationId: input.organizationId,
+  });
+
+  const prisma = getPrisma();
+  const busDateObj = new Date(`${input.businessDate}T00:00:00.000Z`);
+
+  const lockedPeriod = await prisma.attendancePeriod.findFirst({
+    where: {
+      organizationId: input.organizationId,
+      lockState: "LOCKED",
+      dateFrom: { lte: busDateObj },
+      dateTo: { gte: busDateObj },
+    },
+  });
+
+  // §16 & §22 Never silently alter locked periods — route to POST_LOCK_ADJUSTMENT review!
+  if (lockedPeriod) {
+    const submitted = await submitAdjustmentRequest(actor, {
+      ...input,
+      kind: "POST_LOCK_ADJUSTMENT",
+    });
+    return {
+      appliedImmediately: false,
+      lockedPeriodProtected: true,
+      adjustment: submitted.adjustment,
+      approvalRequest: submitted.approvalRequest,
+    };
+  }
+
+  const existingResult = await prisma.attendanceResult.findFirst({
+    where: { employeeId: input.employeeId, businessDate: busDateObj },
+  });
+
+  const created = await prisma.$transaction(async (tx) => {
+    const adj = await tx.attendanceAdjustment.create({
+      data: {
+        organizationId: input.organizationId,
+        employeeId: input.employeeId,
+        kind: input.kind,
+        businessDate: busDateObj,
+        status: "APPROVED",
+        previousValue: existingResult
+          ? ({
+              workedSeconds: existingResult.workedSeconds,
+              attendanceStatus: existingResult.attendanceStatus,
+              overtimeSeconds: existingResult.overtimeSeconds,
+            } as Prisma.InputJsonValue)
+          : undefined,
+        proposedValue: input.proposedValue as Prisma.InputJsonValue,
+        finalValue: input.proposedValue as Prisma.InputJsonValue,
+        reason: input.reason,
+        evidence: (input.evidence ?? {}) as Prisma.InputJsonValue,
+        targetResultId: existingResult?.id ?? null,
+        requestedBy: actor.userId,
+        appliedAt: new Date(),
+      },
+    });
+
+    if (input.resolveOpenExceptionsForDay) {
+      await tx.attendanceException.updateMany({
+        where: {
+          organizationId: input.organizationId,
+          employeeId: input.employeeId,
+          businessDate: busDateObj,
+          status: { in: ["OPEN", "ASSIGNED", "ESCALATED"] },
+        },
+        data: {
+          status: "RESOLVED",
+          resolvedBy: actor.userId,
+          resolvedAt: new Date(),
+          resolutionNote: `Resolved via authorized correction: ${input.reason}`,
+        },
+      });
+    }
+
+    return adj;
+  });
+
+  const recalc = await triggerEventDrivenRecalculation({
+    organizationId: input.organizationId,
+    triggerReason: "APPROVED_ADJUSTMENT",
+    employeeIds: [input.employeeId],
+    dateFrom: input.businessDate,
+    dateTo: input.businessDate,
+    requestedBy: actor.userId,
+  });
+
+  await recordAudit({
+    organizationId: input.organizationId,
+    actorId: actor.userId,
+    action: "adjustment.direct_apply",
+    entityType: "AttendanceAdjustment",
+    entityId: created.id,
+    after: { adjustment: created, recalculation: recalc },
+  });
+
+  return {
+    appliedImmediately: true,
+    lockedPeriodProtected: false,
+    adjustment: created,
+    recalculation: recalc,
+  };
 }

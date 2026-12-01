@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { apiHandler } from "@/shared/api/kit";
 import {
+  analyzeMultiDeviceImport,
+  AnalyzeMultiDeviceImportSchema,
   confirmAndExecuteImportBatch,
+  confirmMultiDeviceImport,
+  ConfirmMultiDeviceImportSchema,
   createAndPreviewImportBatch,
   PreviewImportSchema,
   reverseImportBatch,
@@ -19,11 +23,25 @@ export const GET = apiHandler(
   },
   async ({ query }) => {
     const prisma = getPrisma();
-    const [batches, templates, failedEvents, quarantinedCount, batchRows] =
+    const [batches, devices, templates, failedEvents, quarantinedCount, batchRows] =
       await Promise.all([
         prisma.importBatch.findMany({
           orderBy: { createdAt: "desc" },
           take: 50,
+        }),
+        prisma.device.findMany({
+          where: { isActive: true },
+          orderBy: { code: "asc" },
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            mode: true,
+            serialNumber: true,
+            location: true,
+            timezone: true,
+            importProfile: true,
+          },
         }),
         prisma.importTemplate.findMany({ orderBy: { name: "asc" } }),
         prisma.failedEvent.findMany({
@@ -41,7 +59,14 @@ export const GET = apiHandler(
             })
           : Promise.resolve([]),
       ]);
-    return { batches, templates, failedEvents, quarantinedCount, batchRows };
+    return {
+      batches,
+      devices,
+      templates,
+      failedEvents,
+      quarantinedCount,
+      batchRows,
+    };
   },
 );
 
@@ -53,6 +78,14 @@ export const POST = apiHandler(
       z.object({ op: z.literal("PREVIEW"), data: PreviewImportSchema }),
       z.object({ op: z.literal("CONFIRM"), batchId: z.string().uuid() }),
       z.object({
+        op: z.literal("ANALYZE_MULTI"),
+        data: AnalyzeMultiDeviceImportSchema,
+      }),
+      z.object({
+        op: z.literal("CONFIRM_MULTI"),
+        data: ConfirmMultiDeviceImportSchema,
+      }),
+      z.object({
         op: z.literal("REVERSE"),
         batchId: z.string().uuid(),
         reason: z.string().min(3).max(300),
@@ -63,9 +96,16 @@ export const POST = apiHandler(
     if (body.op === "PREVIEW") {
       return createAndPreviewImportBatch(actor, body.data);
     }
+    if (body.op === "ANALYZE_MULTI") {
+      return analyzeMultiDeviceImport(actor, body.data);
+    }
     if (body.op === "CONFIRM") {
       assertPermission(actor, "imports:commit");
       return confirmAndExecuteImportBatch(actor, body.batchId);
+    }
+    if (body.op === "CONFIRM_MULTI") {
+      assertPermission(actor, "imports:commit");
+      return confirmMultiDeviceImport(actor, body.data);
     }
     assertPermission(actor, "imports:reverse");
     return reverseImportBatch(actor, body.batchId, body.reason);

@@ -10,7 +10,15 @@ export const GET = apiHandler(
     routePattern: "GET /api/v1/attendance",
     permission: "attendance:view",
     querySchema: z.object({
-      mode: z.enum(["daily", "monthly_matrix", "sessions"]).default("daily"),
+      mode: z
+        .enum([
+          "daily",
+          "monthly_matrix",
+          "sessions",
+          "transactions",
+          "review_queue",
+        ])
+        .default("daily"),
       dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       employeeId: z.string().uuid().optional(),
@@ -58,6 +66,66 @@ export const GET = apiHandler(
       return { sessions };
     }
 
+    if (query.mode === "transactions") {
+      const padEnd = new Date(`${toYmd}T23:59:59.999Z`);
+      const raws = await prisma.rawPunchEvent.findMany({
+        where: {
+          occurredAt: { gte: fromObj, lte: padEnd },
+          ...(query.employeeId ? { resolvedEmployeeId: query.employeeId } : {}),
+        },
+        orderBy: { occurredAt: "desc" },
+        take: query.limit,
+      });
+      const txEmpIds = [
+        ...new Set(
+          raws
+            .map((r) => r.resolvedEmployeeId)
+            .filter((x): x is string => Boolean(x)),
+        ),
+      ];
+      const txDevIds = [
+        ...new Set(
+          raws.map((r) => r.deviceId).filter((x): x is string => Boolean(x)),
+        ),
+      ];
+      const [txEmps, txDevs] = await Promise.all([
+        txEmpIds.length > 0
+          ? prisma.employee.findMany({
+              where: { id: { in: txEmpIds } },
+              select: {
+                id: true,
+                employeeCode: true,
+                fullName: true,
+                fullNameAr: true,
+              },
+            })
+          : [],
+        txDevIds.length > 0
+          ? prisma.device.findMany({
+              where: { id: { in: txDevIds } },
+              select: { id: true, code: true, name: true, mode: true },
+            })
+          : [],
+      ]);
+      const eMap = new Map(txEmps.map((e) => [e.id, e]));
+      const dMap = new Map(txDevs.map((d) => [d.id, d]));
+      return {
+        transactions: raws.map((r) => ({
+          id: r.id,
+          occurredAt: r.occurredAt,
+          originalTimestamp: r.originalTimestamp,
+          devicePin: r.devicePin,
+          sourceKind: r.sourceKind,
+          rawStatus: r.rawStatus,
+          processingStatus: r.processingStatus,
+          employee: r.resolvedEmployeeId
+            ? eMap.get(r.resolvedEmployeeId) ?? null
+            : null,
+          device: r.deviceId ? dMap.get(r.deviceId) ?? null : null,
+        })),
+      };
+    }
+
     const anomalyFilter =
       query.anomaly === "LATE"
         ? { lateSeconds: { gt: 0 } }
@@ -73,6 +141,21 @@ export const GET = apiHandler(
                   ? { attendanceStatus: "INCOMPLETE" as const }
                   : {};
 
+    const reviewFilter =
+      query.mode === "review_queue"
+        ? {
+            OR: [
+              {
+                attendanceStatus: {
+                  in: ["INCOMPLETE", "AWAITING_SHIFT", "PENDING_DATA"] as never,
+                },
+              },
+              { exceptionCount: { gt: 0 } },
+              { calculationStatus: "REVIEW_REQUIRED" as const },
+            ],
+          }
+        : {};
+
     const results = await prisma.attendanceResult.findMany({
       where: {
         ...scope,
@@ -82,6 +165,7 @@ export const GET = apiHandler(
         ...(query.departmentId ? { departmentId: query.departmentId } : {}),
         ...(query.status ? { attendanceStatus: query.status as never } : {}),
         ...anomalyFilter,
+        ...reviewFilter,
       },
       include: {
         provenance: true,
@@ -91,7 +175,7 @@ export const GET = apiHandler(
     });
 
     const empIds = [...new Set(results.map((r) => r.employeeId))];
-    const [employees, branches, depts] = await Promise.all([
+    const [employees, branches, depts, legacySnapshots] = await Promise.all([
       empIds.length > 0
         ? prisma.employee.findMany({
             where: { id: { in: empIds } },
@@ -100,13 +184,27 @@ export const GET = apiHandler(
               employeeCode: true,
               fullName: true,
               fullNameAr: true,
+              workMode: true,
               branchId: true,
               departmentId: true,
             },
           })
         : [],
-      prisma.branch.findMany({ select: { id: true, code: true, nameAr: true } }),
-      prisma.department.findMany({ select: { id: true, code: true, nameAr: true } }),
+      prisma.branch.findMany({
+        select: { id: true, code: true, nameAr: true, nameEn: true },
+      }),
+      prisma.department.findMany({
+        select: { id: true, code: true, nameAr: true, nameEn: true },
+      }),
+      // §17 Include historical LegacyAttendanceSnapshot records for Employee Statements & Historical Reports
+      prisma.legacyAttendanceSnapshot.findMany({
+        where: {
+          businessDate: { gte: fromObj, lte: toObj },
+          ...(query.employeeId ? { employeeId: query.employeeId } : {}),
+        },
+        orderBy: { businessDate: "desc" },
+        take: 200,
+      }),
     ]);
 
     const empMap = new Map(employees.map((e) => [e.id, e]));
@@ -186,7 +284,12 @@ export const GET = apiHandler(
       };
     }
 
-    return { dateFrom: fromYmd, dateTo: toYmd, rows: enriched };
+    return {
+      dateFrom: fromYmd,
+      dateTo: toYmd,
+      rows: enriched,
+      legacySnapshots,
+    };
   },
 );
 

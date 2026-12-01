@@ -1,6 +1,13 @@
 // =============================================================================
-// §01 & §04 Operational Enterprise Sidebar Catalog
-// Organized around Overview + 3 Core Operational Areas + System Governance
+// §19 Simplified 7-Destination Primary Operational Navigation
+// -----------------------------------------------------------------------------
+//  1. لوحة التحكم — Dashboard (/dashboard)
+//  2. الموظفون — Employees (/employees)
+//  3. جدول الورديات — Roster (/workforce/shifts)
+//  4. الحضور والانصراف — Attendance (/attendance/daily)
+//  5. استيراد ومزامنة البصمات — Attendance Import & Sync (/sources)
+//  6. التقارير والاعتماد — Reports & Approval (/reports)
+//  7. الإعدادات — Settings (/admin/settings) — houses Advanced Settings hub!
 // =============================================================================
 
 export type NavIconKey =
@@ -46,7 +53,7 @@ export interface NavGroupDef {
 
 export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
   {
-    id: "overview",
+    id: "primary",
     labelKey: "overview",
     items: [
       {
@@ -55,85 +62,13 @@ export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
         labelKey: "dashboard",
         icon: "dashboard",
         permission: "dashboard:view",
-        matchPrefixes: ["/dashboard", "/live-attendance", "/operations", "/alerts"],
-      },
-      {
-        id: "gettingStarted",
-        href: "/getting-started",
-        labelKey: "gettingStarted",
-        icon: "guide",
-        permission: "dashboard:view",
-        matchPrefixes: ["/getting-started"],
-      },
-    ],
-  },
-  {
-    id: "initialSetupMigration",
-    labelKey: "initialSetupMigration",
-    items: [
-      {
-        id: "setupWizard",
-        href: "/setup",
-        labelKey: "setupWizard",
-        icon: "setup",
-        permission: "settings:view",
-        matchPrefixes: ["/setup"],
-      },
-      {
-        id: "organizationBranches",
-        href: "/organization/info",
-        labelKey: "organizationBranches",
-        icon: "organization",
-        permission: "organizations:view",
-        matchPrefixes: ["/organization"],
-      },
-      {
-        id: "integrations",
-        href: "/integrations/hospital-hr",
-        labelKey: "integrations",
-        icon: "integrations",
-        permission: "integrations:view",
-        matchPrefixes: ["/integrations", "/employees/hr-sync"],
-      },
-      {
-        id: "legacyMigration",
-        href: "/admin/migration",
-        labelKey: "legacyMigration",
-        icon: "migration",
-        permission: "migration:view",
-        matchPrefixes: ["/admin/migration"],
-      },
-      {
-        id: "biometricDevices",
-        href: "/biometric/devices",
-        labelKey: "biometricDevices",
-        icon: "devices",
-        permission: "devices:view",
         matchPrefixes: [
-          "/biometric/devices",
-          "/biometric/dashboard",
-          "/biometric/device-groups",
-          "/biometric/device-users",
-          "/biometric/commands",
-          "/biometric/capabilities",
-          "/biometric/diagnostics",
+          "/dashboard",
+          "/live-attendance",
+          "/operations",
+          "/alerts",
         ],
       },
-      {
-        id: "dataSources",
-        href: "/sources",
-        labelKey: "dataSources",
-        icon: "sources",
-        permission: "sources:view",
-        matchPrefixes: ["/sources"],
-        excludePrefixes: ["/sources/coverage"],
-      },
-    ],
-  },
-  {
-    id: "dailyWorkforceOps",
-    labelKey: "dailyWorkforceOps",
-    items: [
       {
         id: "employees",
         href: "/employees",
@@ -146,45 +81,13 @@ export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
       {
         id: "shiftsScheduling",
         href: "/workforce/shifts",
-        labelKey: "shiftsScheduling",
+        labelKey: "roster",
         icon: "shifts",
         permission: "shifts:view",
         matchPrefixes: [
           "/workforce/shifts",
           "/workforce/roster",
           "/workforce/calendars",
-        ],
-      },
-      {
-        id: "policiesRules",
-        href: "/workforce/policies",
-        labelKey: "policiesRules",
-        icon: "policies",
-        permission: "policies:view",
-        matchPrefixes: [
-          "/workforce/policies",
-          "/workforce/rule-builder",
-          "/workforce/breaks-overtime",
-          "/biometric/device-rules",
-        ],
-      },
-      {
-        id: "leavesHolidays",
-        href: "/workforce/leaves",
-        labelKey: "leavesHolidays",
-        icon: "leaves",
-        permission: "leaves:view",
-        matchPrefixes: ["/workforce/leaves"],
-      },
-      {
-        id: "biometricTransactions",
-        href: "/biometric/raw-transactions",
-        labelKey: "biometricTransactions",
-        icon: "transactions",
-        permission: "raw_events:view",
-        matchPrefixes: [
-          "/biometric/raw-transactions",
-          "/biometric/live-transactions",
         ],
       },
       {
@@ -200,103 +103,72 @@ export const SIDEBAR_NAVIGATION: NavGroupDef[] = [
           "/attendance/statements",
           "/attendance/sessions",
           "/attendance/anomalies",
-        ],
-      },
-      {
-        id: "exceptionsCorrections",
-        href: "/processing/exceptions",
-        labelKey: "exceptionsCorrections",
-        icon: "exceptions",
-        permission: "exceptions:view",
-        matchPrefixes: [
+          "/biometric/raw-transactions",
+          "/biometric/live-transactions",
           "/processing/exceptions",
           "/processing/approvals",
           "/attendance/corrections",
         ],
       },
-    ],
-  },
-  {
-    id: "monthlyPayrollReadiness",
-    labelKey: "monthlyPayrollReadiness",
-    items: [
       {
-        id: "dataCoverage",
-        href: "/sources/coverage",
-        labelKey: "dataCoverage",
-        icon: "coverage",
+        id: "dataSources",
+        href: "/sources",
+        labelKey: "importAndSync",
+        icon: "sources",
         permission: "sources:view",
-        matchPrefixes: ["/sources/coverage"],
-      },
-      {
-        id: "processingCenter",
-        href: "/processing/recalculation",
-        labelKey: "processingCenter",
-        icon: "processing",
-        permission: "recalculation:preview",
-        matchPrefixes: [
-          "/processing/recalculation",
-          "/processing/simulator",
-          "/processing/explanations",
-        ],
-      },
-      {
-        id: "periodsPayroll",
-        href: "/processing/periods",
-        labelKey: "periodsPayroll",
-        icon: "periods",
-        permission: "periods:view",
-        matchPrefixes: ["/processing/periods", "/processing/payroll-readiness"],
+        matchPrefixes: ["/sources"],
+        excludePrefixes: ["/sources/coverage"],
       },
       {
         id: "reports",
         href: "/reports",
-        labelKey: "reports",
+        labelKey: "reportsAndApproval",
         icon: "reports",
         permission: "reports:view",
-        matchPrefixes: ["/reports"],
-      },
-    ],
-  },
-  {
-    id: "systemGovernance",
-    labelKey: "systemGovernance",
-    items: [
-      {
-        id: "systemSettings",
-        href: "/admin/settings",
-        labelKey: "systemSettings",
-        icon: "settings",
-        permission: "settings:view",
-        matchPrefixes: ["/admin/settings", "/admin/users"],
-      },
-      {
-        id: "systemResources",
-        href: "/admin/resources",
-        labelKey: "systemResources",
-        icon: "resources",
-        permission: "resources:view",
         matchPrefixes: [
-          "/admin/resources",
-          "/admin/performance-profiles",
-          "/admin/jobs",
+          "/reports",
+          "/sources/coverage",
+          "/processing/periods",
+          "/processing/payroll-readiness",
         ],
       },
       {
-        id: "auditHistory",
-        href: "/admin/audit-logs",
-        labelKey: "auditHistory",
-        icon: "audit",
-        permission: "audit:view",
-        matchPrefixes: ["/admin/audit-logs", "/admin/config-history"],
-      },
-      {
-        id: "backupRestore",
-        href: "/admin/backups",
-        labelKey: "backupRestore",
-        icon: "backups",
-        permission: "backups:manage",
-        matchPrefixes: ["/admin/backups"],
+        id: "systemSettings",
+        href: "/admin/settings",
+        labelKey: "settings",
+        icon: "settings",
+        permission: "settings:view",
+        matchPrefixes: [
+          "/admin/settings",
+          "/admin/users",
+          "/admin/resources",
+          "/admin/performance-profiles",
+          "/admin/jobs",
+          "/admin/audit-logs",
+          "/admin/config-history",
+          "/admin/backups",
+          "/admin/migration",
+          "/biometric/devices",
+          "/biometric/dashboard",
+          "/biometric/device-groups",
+          "/biometric/device-users",
+          "/biometric/commands",
+          "/biometric/capabilities",
+          "/biometric/diagnostics",
+          "/biometric/device-rules",
+          "/workforce/policies",
+          "/workforce/rule-builder",
+          "/workforce/breaks-overtime",
+          "/workforce/leaves",
+          "/processing/recalculation",
+          "/processing/simulator",
+          "/processing/explanations",
+          "/organization",
+          "/integrations",
+          "/employees/hr-sync",
+          "/setup",
+          "/getting-started",
+        ],
       },
     ],
   },

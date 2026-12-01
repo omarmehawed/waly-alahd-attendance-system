@@ -350,13 +350,17 @@ export async function bootstrapSystemCatalog(): Promise<void> {
     }
   }
 
-  // 3. Singleton Active Source Configuration (§08 & §23.6: DISABLED by default)
+  // 3. Singleton Active Source Configuration (§02 & §04: Manual Import ready out-of-the-box; Auto Sync optional; ADMS retired)
   await prisma.activeSourceConfiguration.upsert({
     where: { id: 1 },
-    update: {},
+    update: { admsRetired: true },
     create: {
       id: 1,
-      mode: "DISABLED",
+      mode: "MANUAL_FILE_IMPORT",
+      autoSyncEnabled: false,
+      manualImportEnabled: true,
+      admsRetired: true,
+      maintenanceLocked: false,
       configVersion: 1,
       productionProcessingEnabled: false,
     },
@@ -373,22 +377,17 @@ export async function bootstrapSystemCatalog(): Promise<void> {
     },
   });
 
-  // 5. Three Attendance Sources + Manual Correction logical source
+  // 5. Two Complementary Attendance Sources (§02: ZKBio Time Auto Sync + Manual USB File Import)
   const sources = [
     {
       kind: "ZKBIO_TIME" as const,
-      name: "ZKBio Time Local Agent",
-      description: "Incremental batched synchronization from hospital ZKBio Time server via local SQLite-buffered agent",
-    },
-    {
-      kind: "ADMS_PUSH" as const,
-      name: "ZKTeco ADMS Push Protocol",
-      description: "Direct device push reception (/iclock/cdata, getrequest, devicecmd, ping) via lightweight ADMS gateway",
+      name: "ZKBio Time Automatic Sync (Local Agent)",
+      description: "Incremental batched synchronization from hospital ZKBio Time server via Windows Local Sync Agent",
     },
     {
       kind: "MANUAL_FILE_IMPORT" as const,
-      name: "Manual Attendance File Import",
-      description: "Controlled file import for DAT, LOG, TXT, CSV, XLSX, and ZKBio Time exports with declared coverage",
+      name: "Manual Biometric File Import (USB)",
+      description: "Multi-device file import for ZKTeco DAT, LOG, TXT, CSV, and XLSX exports with automatic format & profile detection",
     },
   ];
   for (const s of sources) {
@@ -399,12 +398,16 @@ export async function bootstrapSystemCatalog(): Promise<void> {
         kind: s.kind,
         name: s.name,
         description: s.description,
-        runtimeState: "INACTIVE",
+        runtimeState: s.kind === "MANUAL_FILE_IMPORT" ? "ACTIVE" : "INACTIVE",
         configured: s.kind === "MANUAL_FILE_IMPORT",
         healthStatus: "IDLE",
       },
     });
   }
+  await prisma.integrationSource.updateMany({
+    where: { kind: "ADMS_PUSH" },
+    data: { runtimeState: "INACTIVE", healthStatus: "RETIRED" },
+  });
 
   // 6. Performance Profiles & Safe Runtime System Settings (§13.3, §14, §23.6)
   for (const prof of PERFORMANCE_PROFILES_SEED) {
@@ -980,10 +983,10 @@ export async function seedDevelopmentFixtures(): Promise<void> {
     { code: "SYN-1002", name: "Sara Mahmoud (Synthetic Dev)", nameAr: "سارة محمود (بيانات تطوير)", deptId: nursingDept.id, pin: "1002" },
   ];
 
-  // Logical Dev Biometric Devices (CONNECTION STATE = NEVER_CONNECTED — never faked online!)
+  // Initial Hospital Biometric Devices (§04: IN-01 Attendance Entrance + OUT-01 Attendance Exit)
   const devDevices = [
-    { code: "DEV-GATE-IN", name: "Main Gate Entry Reader", serial: "SYNTH-ZK-0001", mode: "CHECK_IN_ONLY" as const },
-    { code: "DEV-GATE-OUT", name: "Main Gate Exit Reader", serial: "SYNTH-ZK-0002", mode: "CHECK_OUT_ONLY" as const },
+    { code: "IN-01", name: "Attendance Entrance", serial: "WALY-IN-01", mode: "CHECK_IN_ONLY" as const },
+    { code: "OUT-01", name: "Attendance Exit", serial: "WALY-OUT-01", mode: "CHECK_OUT_ONLY" as const },
   ];
   const createdDeviceIds: string[] = [];
   for (const dd of devDevices) {

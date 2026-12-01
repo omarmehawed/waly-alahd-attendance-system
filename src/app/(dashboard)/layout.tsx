@@ -65,7 +65,9 @@ export default async function DashboardLayout({
           code: b.code,
           name: locale === "ar" ? b.nameAr : b.nameEn,
         })),
-        activeSourceMode: activeSource?.mode ?? "DISABLED",
+        activeSourceMode: activeSource?.autoSyncEnabled
+          ? "ZKBIO_TIME"
+          : "MANUAL_FILE_IMPORT",
         activeProfile: activeProf?.kind ?? "RESOURCE_SAVER",
         unresolvedExceptions: openExcCount,
         pendingApprovals: pendingAppCount,

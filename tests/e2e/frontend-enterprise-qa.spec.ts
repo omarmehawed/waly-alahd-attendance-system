@@ -80,11 +80,11 @@ test.describe("Waly Al Ahd Enterprise Frontend Refactoring & Visual QA (§20–�
     expect(scrollIsolation.mainOverflowY).toBe("auto");
     expect(scrollIsolation.topBefore).toBe(scrollIsolation.topAfter);
 
-    // Verify collapsed inactive groups by default (only active group expanded initially)
-    const expandedCount = await page
-      .locator('[data-testid="sidebar-scroll"] button[aria-expanded="true"]')
+    // Verify simplified 7-item flat primary navigation (§19)
+    const navLinkCount = await page
+      .locator('[data-testid="sidebar-scroll"] a')
       .count();
-    expect(expandedCount).toBe(1);
+    expect(navLinkCount).toBe(7);
 
     // Switch to English LTR from topbar and verify LTR layout
     await page.getByTestId("locale-switcher").click();
@@ -176,13 +176,17 @@ test.describe("Waly Al Ahd Enterprise Frontend Refactoring & Visual QA (§20–�
       path: path.join(SCREENSHOT_DIR, "06-device-details-en-1920x1080.png"),
     });
 
-    // D. Data Sources + Empty-Start Manual Import Wizard (§16) + Dedicated Data Coverage (§14)
-    await page.goto("/sources?tab=manualImport");
+    // D. Simplified Multi-Device Attendance Import & Sync (§05) + Dedicated Data Coverage (§16)
+    await page.goto("/sources");
     await expect(page.locator(".animate-pulse")).toHaveCount(0);
-    const importTextarea = page.locator("textarea").first();
-    await expect(importTextarea).toHaveValue("");
+    await expect(
+      page.getByRole("heading", { name: "Attendance Import & Sync" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Analyze Files" }),
+    ).toBeVisible();
     await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, "07-import-wizard-empty-en-1920x1080.png"),
+      path: path.join(SCREENSHOT_DIR, "07-import-sync-multi-device-en-1920x1080.png"),
     });
 
     await page.goto("/sources/coverage");
@@ -194,14 +198,14 @@ test.describe("Waly Al Ahd Enterprise Frontend Refactoring & Visual QA (§20–�
       path: path.join(SCREENSHOT_DIR, "08-data-coverage-en-1920x1080.png"),
     });
 
-    // E. Consolidated Attendance Views (Daily, Weekly, Monthly, Statements, Sessions)
+    // E. Employee-Centered Attendance Views (§20: Daily, Monthly Matrix, Employee Statements, Transactions, Review Queue)
     await page.goto("/attendance/daily");
     for (const tabName of [
       "Daily Attendance",
-      "Weekly Summary",
       "Monthly Matrix",
       "Employee Statements",
-      "Work Sessions",
+      "Attendance Transactions",
+      "Records Requiring Review",
     ]) {
       await page.getByRole("tab", { name: new RegExp(tabName, "i") }).click();
     }
@@ -349,13 +353,19 @@ test.describe("Waly Al Ahd Enterprise Frontend Refactoring & Visual QA (§20–�
       page.getByText(/Section B — Flexible & Open Workforce/i),
     ).toBeVisible();
 
-    // Open Bulk Tools modal and close
+    // Open Bulk Tools modal and verify explicit Save Draft & Save and Apply actions (§15)
     await page.getByRole("button", { name: /Bulk Tools & Patterns/i }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(
+      page.getByRole("dialog").getByRole("button", { name: "Save Draft" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("dialog").getByRole("button", { name: "Save and Apply" }),
+    ).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);
 
-    // 4. Employee Attendance Profile & Direct Mode Transition Modal
+    // 4. Employee Attendance Profile & 4-Mode Unified Configuration Modal (§14)
     await page.goto("/employees");
     await expect(page.locator(".animate-pulse")).toHaveCount(0);
     const firstEmpProfile = page.locator('table a[href^="/employees/"]').first();
@@ -368,7 +378,21 @@ test.describe("Waly Al Ahd Enterprise Frontend Refactoring & Visual QA (§20–�
     ).toBeVisible();
     await page.getByRole("button", { name: /Change Mode & Policy/i }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(
+      page.getByRole("dialog").locator("option[value='FIXED_HOURS']"),
+    ).toBeAttached();
     await page.keyboard.press("Escape");
+
+    // Capture Arabic RTL screenshot of Multi-Device Attendance Import & Sync (استيراد ومزامنة البصمات)
+    await page.getByTestId("locale-switcher").click();
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    await page.goto("/sources");
+    await expect(page.locator(".animate-pulse")).toHaveCount(0);
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, "17-import-sync-ar-rtl.png"),
+    });
+    await page.getByTestId("locale-switcher").click();
+    await expect(page.locator("html")).toHaveAttribute("dir", "ltr");
 
     // 5. Hospital HR Integration Center
     await page.goto("/integrations/hospital-hr");

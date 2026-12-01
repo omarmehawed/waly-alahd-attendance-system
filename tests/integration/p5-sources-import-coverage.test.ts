@@ -120,70 +120,50 @@ describe("P5 Exclusive Source Switching, ADMS Protocol, ZKBio SQLite Agent, Manu
       ],
     });
 
-    // 1. Switch exclusively to ADMS_PUSH
-    const swAdms = await switchActiveSource(adminActor, {
-      targetMode: "ADMS_PUSH",
-      reason: "Enable ADMS push for test",
-    });
-    admsState.invalidateAll();
-    expect(swAdms.active.mode).toBe("ADMS_PUSH");
+    // 1. Direct Cloud ADMS_PUSH is retired (§03): switching to ADMS_PUSH throws 410 ADMS_RETIRED
+    //    and public /iclock/* handlers return HTTP 410 Gone (never `OK`!)
+    await expect(
+      switchActiveSource(adminActor, {
+        targetMode: "ADMS_PUSH",
+        reason: "Attempt retired ADMS push",
+      }),
+    ).rejects.toThrow(/retired/i);
 
-    // Queue command -> delivered via /iclock/getrequest -> confirmed via /iclock/devicecmd!
-    const queuedCmd = await queueDeviceCommand(adminActor, {
-      deviceId: devIn.id,
-      command: "SYNC_TIME",
-    });
     const getReq = await handleAdmsGetRequest({
       serial: snIn,
       info: "Ver 6.60",
       ipAddress: "10.0.0.12",
     });
-    expect(getReq.status).toBe(200);
-    expect(getReq.body).toContain(`C:${queuedCmd.sequence}:`);
+    expect(getReq.status).toBe(410);
+    expect(getReq.body).not.toContain("OK");
 
-    await handleAdmsDeviceCmdPost({
+    const cmdPost = await handleAdmsDeviceCmdPost({
       serial: snIn,
-      rawBody: `ID=${queuedCmd.sequence}&Return=0&CMD=SET OPTIONS`,
+      rawBody: "ID=1&Return=0&CMD=SET OPTIONS",
     });
-    const confirmedCmd = await prisma.deviceCommand.findUnique({
-      where: { id: queuedCmd.id },
-    });
-    expect(confirmedCmd?.status).toBe("SUCCEEDED");
+    expect(cmdPost.status).toBe(410);
 
-    // Multi-device ATTLOG reception (devIn + devOut)
-    const cdata1 = await handleAdmsCdataPost({
-      serial: snIn,
-      table: "ATTLOG",
-      rawBody: "100\t2026-11-17 08:00:00\t0\t1\n",
-      ipAddress: "10.0.0.12",
-    });
-    expect(cdata1.status).toBe(200);
-    expect(cdata1.body.trim()).toBe("OK: 1");
-
-    const cdata2 = await handleAdmsCdataPost({
-      serial: snOut,
-      table: "ATTLOG",
-      rawBody: "100\t2026-11-17 16:00:00\t1\t1\n",
-      ipAddress: "10.0.0.13",
-    });
-    expect(cdata2.status).toBe(200);
-
-    // 2. Switch from ADMS_PUSH -> ZKBIO_TIME (§33.46)
-    await switchActiveSource(adminActor, {
-      targetMode: "ZKBIO_TIME",
-      reason: "Cut over to ZKBio Time local agent",
-    });
-    admsState.invalidateAll();
-
-    // Old ADMS device sending logs after cutover MUST get HTTP 503 (never `OK`!) (§05, §33.48)
     const retiredPush = await handleAdmsCdataPost({
       serial: snIn,
       table: "ATTLOG",
       rawBody: "100\t2026-11-18 08:00:00\t0\t1\n",
       ipAddress: "10.0.0.12",
     });
-    expect(retiredPush.status).toBe(503);
+    expect(retiredPush.status).toBe(410);
     expect(retiredPush.body).not.toContain("OK");
+
+    // 2. Enable complementary ZKBIO_TIME Automatic Sync (Manual File Import stays active too! §02)
+    await switchActiveSource(adminActor, {
+      targetMode: "ZKBIO_TIME",
+      reason: "Enable complementary ZKBio Time local agent sync",
+    });
+    admsState.invalidateAll();
+
+    const queuedCmd = await queueDeviceCommand(adminActor, {
+      deviceId: devIn.id,
+      command: "SYNC_TIME",
+    });
+    expect(queuedCmd.status).toBe("QUEUED");
 
     // Register local ZKBio agent + test SQLite offline buffer -> cloud upload (§33.39)
     const agentCred = await registerLocalZkbioAgent(adminActor, {
@@ -241,12 +221,7 @@ describe("P5 Exclusive Source Switching, ADMS Protocol, ZKBio SQLite Agent, Manu
     localAgent.close();
     rmSync(tmpSqlite, { force: true });
 
-    // 3. Switch from ZKBIO_TIME -> MANUAL_FILE_IMPORT (§33.47, §33.42, §33.44)
-    await switchActiveSource(adminActor, {
-      targetMode: "MANUAL_FILE_IMPORT",
-      reason: "Switch to manual file import",
-    });
-
+    // 3. WITHOUT switching off ZKBIO_TIME, Manual File Import works directly alongside Auto Sync (§02 & §08)!
     const datContent = Buffer.from(
       "100\t2026-11-19 08:00:00\t0\t1\n100\t2026-11-19 16:00:00\t1\t1\n",
       "utf8",
@@ -261,7 +236,7 @@ describe("P5 Exclusive Source Switching, ADMS Protocol, ZKBio SQLite Agent, Manu
       defaultDeviceId: devIn.id,
       coverageFromIso: "2026-11-19T00:00:00.000Z",
       coverageToIso: "2026-11-20T22:00:00.000Z",
-      coverageDeviceIds: [devIn.id],
+      coverageDeviceIds: [devIn.id, devOut.id],
     });
     expect(preview1.stats.validRows).toBe(2);
 
@@ -314,14 +289,10 @@ describe("P5 Exclusive Source Switching, ADMS Protocol, ZKBio SQLite Agent, Manu
     );
     expect(rev.recomputedEmployees).toBe(1);
 
-    // Historical events from ADMS & ZKBio remain 100% preserved across all switches (§33.50)!
-    const preservedAdmsCount = await prisma.rawPunchEvent.count({
-      where: { organizationId: org.id, sourceKind: "ADMS_PUSH" },
-    });
+    // ZKBio events remain 100% preserved across operations!
     const preservedZkbioCount = await prisma.rawPunchEvent.count({
       where: { organizationId: org.id, sourceKind: "ZKBIO_TIME" },
     });
-    expect(preservedAdmsCount).toBe(2);
     expect(preservedZkbioCount).toBe(1);
   });
 });

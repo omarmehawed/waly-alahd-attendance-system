@@ -2,6 +2,7 @@ import ExcelJS from "exceljs";
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/infrastructure/db/prisma";
+import { triggerEventDrivenRecalculation } from "@/modules/attendance-engine/auto-recalculate.service";
 import { processEmployeeAttendanceWindow } from "@/modules/attendance-engine/processor.service";
 import { recordAudit } from "@/modules/audit/service";
 import {
@@ -485,7 +486,21 @@ export async function assignRosterShifts(
     after: { count: created.length, shiftCode: tpl.code },
   });
 
-  return { createdCount: created.length, rows: created };
+  // §12 & §13 Save & Apply (`publishImmediately: true`) automatically recalculates attendance!
+  let recalculation = null;
+  if (input.publishImmediately && input.dates.length > 0) {
+    const sortedDates = [...input.dates].sort();
+    recalculation = await triggerEventDrivenRecalculation({
+      organizationId: input.organizationId,
+      triggerReason: "ROSTER_CHANGE",
+      employeeIds: input.employeeIds,
+      dateFrom: sortedDates[0]!,
+      dateTo: sortedDates[sortedDates.length - 1]!,
+      requestedBy: actor.userId,
+    });
+  }
+
+  return { createdCount: created.length, rows: created, recalculation };
 }
 
 // -----------------------------------------------------------------------------
@@ -604,6 +619,16 @@ export async function executeRosterCellEditorAction(
       entityId: target.id,
       before: target,
     });
+    if (target.status === "PUBLISHED") {
+      await triggerEventDrivenRecalculation({
+        organizationId: input.organizationId,
+        triggerReason: "ROSTER_CHANGE",
+        employeeIds: [target.employeeId],
+        dateFrom: ymd,
+        dateTo: ymd,
+        requestedBy: actor.userId,
+      });
+    }
     return { removedId: target.id };
   }
 
@@ -619,7 +644,7 @@ export async function executeRosterCellEditorAction(
   const busDateObj = new Date(`${input.businessDate}T00:00:00.000Z`);
 
   if (input.action === "CLEAR_CELL") {
-    await prisma.$transaction([
+    const [, cancelledPub] = await prisma.$transaction([
       prisma.rosterAssignment.deleteMany({
         where: {
           employeeId: input.employeeId,
@@ -643,12 +668,23 @@ export async function executeRosterCellEditorAction(
       entityType: "RosterAssignment",
       after: { employeeId: input.employeeId, businessDate: input.businessDate },
     });
+    if (cancelledPub.count > 0) {
+      await triggerEventDrivenRecalculation({
+        organizationId: input.organizationId,
+        triggerReason: "ROSTER_CHANGE",
+        employeeIds: [input.employeeId],
+        dateFrom: input.businessDate,
+        dateTo: input.businessDate,
+        requestedBy: actor.userId,
+      });
+    }
     return { cleared: true };
   }
 
   if (input.action === "SET_SHIFT_TEMPLATE") {
+    let cancelledPriorPublished = 0;
     if (input.mode === "REPLACE") {
-      await prisma.$transaction([
+      const [, cancelledPub] = await prisma.$transaction([
         prisma.rosterAssignment.deleteMany({
           where: {
             employeeId: input.employeeId,
@@ -665,8 +701,9 @@ export async function executeRosterCellEditorAction(
           data: { status: "CANCELLED" },
         }),
       ]);
+      cancelledPriorPublished = cancelledPub.count;
     }
-    return assignRosterShifts(actor, {
+    const assigned = await assignRosterShifts(actor, {
       organizationId: input.organizationId,
       employeeIds: [input.employeeId],
       dates: [input.businessDate],
@@ -678,6 +715,17 @@ export async function executeRosterCellEditorAction(
         input.mode === "ADD_PARALLEL" ? "Authorized parallel shift" : undefined,
       note: input.note,
     });
+    if (!input.publishImmediately && cancelledPriorPublished > 0) {
+      await triggerEventDrivenRecalculation({
+        organizationId: input.organizationId,
+        triggerReason: "ROSTER_CHANGE",
+        employeeIds: [input.employeeId],
+        dateFrom: input.businessDate,
+        dateTo: input.businessDate,
+        requestedBy: actor.userId,
+      });
+    }
+    return assigned;
   }
 
   if (input.action === "SET_CUSTOM_SHIFT") {
@@ -754,7 +802,18 @@ export async function executeRosterCellEditorAction(
       entityId: row.id,
       after: row,
     });
-    return { assignment: row };
+    let recalculation = null;
+    if (input.publishImmediately || input.mode === "REPLACE") {
+      recalculation = await triggerEventDrivenRecalculation({
+        organizationId: input.organizationId,
+        triggerReason: "ROSTER_CHANGE",
+        employeeIds: [input.employeeId],
+        dateFrom: input.businessDate,
+        dateTo: input.businessDate,
+        requestedBy: actor.userId,
+      });
+    }
+    return { assignment: row, recalculation };
   }
 
   if (input.action === "SET_DAY_OFF" || input.action === "SET_FLEXIBLE_DAY") {
@@ -807,7 +866,15 @@ export async function executeRosterCellEditorAction(
       entityId: row.id,
       after: row,
     });
-    return { assignment: row };
+    const recalculation = await triggerEventDrivenRecalculation({
+      organizationId: input.organizationId,
+      triggerReason: "ROSTER_CHANGE",
+      employeeIds: [input.employeeId],
+      dateFrom: input.businessDate,
+      dateTo: input.businessDate,
+      requestedBy: actor.userId,
+    });
+    return { assignment: row, recalculation };
   }
 
   // SET_LEAVE (requires leaves:manage permission as well!)
@@ -886,6 +953,15 @@ export async function executeRosterCellEditorAction(
     entityType: "RosterAssignment",
     entityId: created.cell.id,
     after: created,
+  });
+
+  await triggerEventDrivenRecalculation({
+    organizationId: input.organizationId,
+    triggerReason: "APPROVED_LEAVE_CHANGE",
+    employeeIds: [input.employeeId],
+    dateFrom: input.businessDate,
+    dateTo: input.businessDate,
+    requestedBy: actor.userId,
   });
 
   return created;
@@ -986,7 +1062,7 @@ export async function getSplitScreenRosterWorkspace(
 
   const flexibleWhere = {
     ...sharedFilter,
-    workMode: { in: ["FLEXIBLE", "OPEN"] },
+    workMode: { in: ["FIXED_HOURS", "FLEXIBLE", "OPEN"] },
   };
 
   const fromObj = new Date(`${params.dateFrom}T00:00:00.000Z`);
@@ -1399,6 +1475,16 @@ export async function executeBulkRosterOperation(
       entityType: "RosterAssignment",
       after: { cleared: delDrafts.count + cancelPub.count },
     });
+    if (cancelPub.count > 0 && employeeIds.length > 0) {
+      await triggerEventDrivenRecalculation({
+        organizationId: input.organizationId,
+        triggerReason: "ROSTER_CHANGE",
+        employeeIds,
+        dateFrom: input.dateFrom,
+        dateTo: input.dateTo,
+        requestedBy: actor.userId,
+      });
+    }
     return { affected: delDrafts.count + cancelPub.count };
   }
 
@@ -1495,6 +1581,16 @@ export async function executeBulkRosterOperation(
       entityType: "RosterAssignment",
       after: { copied, srcFromYmd, srcToYmd, targetFrom: input.dateFrom },
     });
+    if (input.publishImmediately && copied > 0 && employeeIds.length > 0) {
+      await triggerEventDrivenRecalculation({
+        organizationId: input.organizationId,
+        triggerReason: "ROSTER_CHANGE",
+        employeeIds,
+        dateFrom: input.dateFrom,
+        dateTo: input.dateTo,
+        requestedBy: actor.userId,
+      });
+    }
     return { affected: copied };
   }
 
@@ -1628,6 +1724,21 @@ export async function executeBulkRosterOperation(
     entityType: "RosterAssignment",
     after: { affected: written, employees: employeeIds.length },
   });
+
+  if (
+    (input.publishImmediately || input.replaceExisting) &&
+    written > 0 &&
+    employeeIds.length > 0
+  ) {
+    await triggerEventDrivenRecalculation({
+      organizationId: input.organizationId,
+      triggerReason: "ROSTER_CHANGE",
+      employeeIds,
+      dateFrom: input.dateFrom,
+      dateTo: input.dateTo,
+      requestedBy: actor.userId,
+    });
+  }
 
   return { affected: written, affectedEmployeesCount: employeeIds.length };
 }

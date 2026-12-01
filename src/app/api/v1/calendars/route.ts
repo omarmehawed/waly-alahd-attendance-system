@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { triggerEventDrivenRecalculation } from "@/modules/attendance-engine/auto-recalculate.service";
 import { apiHandler } from "@/shared/api/kit";
 import {
   createHoliday,
@@ -107,7 +108,7 @@ export const POST = apiHandler(
         },
       });
     }
-    return prisma.employeeLeave.update({
+    const updated = await prisma.employeeLeave.update({
       where: { id: body.leaveId },
       data: {
         status: body.status,
@@ -115,5 +116,14 @@ export const POST = apiHandler(
         decidedAt: new Date(),
       },
     });
+    await triggerEventDrivenRecalculation({
+      organizationId: updated.organizationId,
+      triggerReason: "APPROVED_LEAVE_CHANGE",
+      employeeIds: [updated.employeeId],
+      dateFrom: updated.dateFrom.toISOString().slice(0, 10),
+      dateTo: updated.dateTo.toISOString().slice(0, 10),
+      requestedBy: actor.userId,
+    });
+    return updated;
   },
 );

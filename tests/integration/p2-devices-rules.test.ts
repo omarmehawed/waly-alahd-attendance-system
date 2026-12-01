@@ -72,19 +72,29 @@ describe("P2 Devices, Capability-Gated Commands & 10-Stage Rule Engine", () => {
     });
     expect(versions.length).toBe(2);
 
-    // Physical commands MUST be rejected when source mode is MANUAL_FILE_IMPORT (§10, §33.68)
+    // Physical commands MUST be rejected when autoSyncEnabled is false (§03 & §10)
     await prisma.activeSourceConfiguration.update({
       where: { id: 1 },
-      data: { mode: "MANUAL_FILE_IMPORT", configVersion: 20 },
+      data: {
+        mode: "MANUAL_FILE_IMPORT",
+        autoSyncEnabled: false,
+        manualImportEnabled: true,
+        configVersion: 20,
+      },
     });
     await expect(
       queueDeviceCommand(adminActor, { deviceId: dev.id, command: "SYNC_TIME" }),
-    ).rejects.toThrow(/MANUAL_FILE_IMPORT/);
+    ).rejects.toThrow(/MANUAL_FILE_IMPORT|Automatic/i);
 
-    // Switch to ADMS_PUSH and mark SYNC_DEVICE_TIME capability SUPPORTED -> command queued as QUEUED (NEVER falsely SUCCEEDED!)
+    // Enable complementary ZKBIO_TIME autoSyncEnabled and mark SYNC_DEVICE_TIME capability SUPPORTED -> command queued as QUEUED
     await prisma.activeSourceConfiguration.update({
       where: { id: 1 },
-      data: { mode: "ADMS_PUSH", configVersion: 21 },
+      data: {
+        mode: "ZKBIO_TIME",
+        autoSyncEnabled: true,
+        manualImportEnabled: true,
+        configVersion: 21,
+      },
     });
     await prisma.deviceCapability.update({
       where: {

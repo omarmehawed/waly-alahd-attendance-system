@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Prisma } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/infrastructure/db/prisma";
 import { recordAudit } from "@/modules/audit/service";
 import {
@@ -39,6 +39,8 @@ export const UpsertDeviceSchema = z.object({
   timezone: z.string().max(80).default("Africa/Cairo"),
   mode: DeviceModeSchema.default("CHECK_IN_AND_OUT"),
   statusMapping: z.record(z.string(), PunchDirectionSchema).optional(),
+  defaultImportTemplateId: z.string().uuid().nullable().optional(),
+  importProfile: z.record(z.string(), z.unknown()).nullable().optional(),
   groupIds: z.array(z.string().uuid()).optional(),
   notes: z.string().max(1000).nullable().optional(),
   changeReason: z.string().max(300).optional(),
@@ -72,7 +74,13 @@ export async function listDevicesWithCapabilities(
     prisma.activeSourceConfiguration.findUnique({ where: { id: 1 } }),
   ]);
 
-  const mode = activeSource?.mode ?? "DISABLED";
+  const mode = activeSource?.autoSyncEnabled
+    ? "ZKBIO_TIME"
+    : activeSource?.mode === "ZKBIO_TIME"
+      ? "ZKBIO_TIME"
+      : activeSource?.manualImportEnabled !== false
+        ? "MANUAL_FILE_IMPORT"
+        : "DISABLED";
 
   return {
     activeSourceMode: mode,
@@ -113,6 +121,10 @@ export async function upsertDevice(
           timezone: input.timezone,
           mode: input.mode,
           statusMapping: (input.statusMapping ?? {}) as Prisma.InputJsonValue,
+          defaultImportTemplateId: input.defaultImportTemplateId ?? null,
+          importProfile: input.importProfile
+            ? (input.importProfile as Prisma.InputJsonValue)
+            : undefined,
           connectionState: "NEVER_CONNECTED",
           notes: input.notes ?? null,
           currentConfigVersion: 1,
@@ -189,6 +201,16 @@ export async function upsertDevice(
         timezone: input.timezone,
         mode: input.mode,
         statusMapping: (input.statusMapping ?? {}) as Prisma.InputJsonValue,
+        ...(input.defaultImportTemplateId !== undefined
+          ? { defaultImportTemplateId: input.defaultImportTemplateId }
+          : {}),
+        ...(input.importProfile !== undefined
+          ? {
+              importProfile: input.importProfile
+                ? (input.importProfile as Prisma.InputJsonValue)
+                : Prisma.DbNull,
+            }
+          : {}),
         notes: input.notes ?? null,
         currentConfigVersion: nextVer,
       },
@@ -325,11 +347,17 @@ export async function queueDeviceCommand(
     );
   }
 
-  const mode = activeSource?.mode ?? "DISABLED";
-  if (mode !== "ADMS_PUSH" && mode !== "ZKBIO_TIME") {
+  const mode = activeSource?.autoSyncEnabled
+    ? "ZKBIO_TIME"
+    : activeSource?.mode === "ZKBIO_TIME"
+      ? "ZKBIO_TIME"
+      : activeSource?.manualImportEnabled !== false
+        ? "MANUAL_FILE_IMPORT"
+        : "DISABLED";
+  if (mode !== "ZKBIO_TIME") {
     throw new AppError(
       "COMMAND_UNAVAILABLE_IN_SOURCE_MODE",
-      `Cannot queue physical command '${params.command}' while active source mode is '${mode}'`,
+      `Cannot queue physical command '${params.command}' while automatic ZKBio Time sync is not active`,
       409,
     );
   }

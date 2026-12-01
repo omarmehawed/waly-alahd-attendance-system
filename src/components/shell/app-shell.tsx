@@ -325,6 +325,33 @@ export function AppShell({
             );
           }
 
+          // §19 Flat 7-item primary navigation when single primary group is used
+          if (navGroups.length === 1) {
+            return (
+              <div key={group.id} className="space-y-1">
+                {group.items.map((item) => {
+                  const active = isItemActive(pathname, item);
+                  const itemLabel = tNav(`items.${item.labelKey}` as never);
+                  return (
+                    <Link
+                      key={item.id}
+                      href={item.href}
+                      onClick={() => isMobileDrawer && setMobileOpen(false)}
+                      className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                        active
+                          ? "bg-emerald-700 text-white shadow-xs font-semibold"
+                          : "text-emerald-100/90 hover:bg-emerald-900/70 hover:text-white"
+                      }`}
+                    >
+                      {ICON_MAP[item.icon]}
+                      <span className="truncate">{itemLabel}</span>
+                    </Link>
+                  );
+                })}
+              </div>
+            );
+          }
+
           return (
             <div key={group.id} className="space-y-1">
               <button

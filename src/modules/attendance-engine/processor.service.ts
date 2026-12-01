@@ -268,13 +268,28 @@ export async function processEmployeeAttendanceWindow(params: {
       rawRows.length > 0
         ? await tx.eventDuplicateLink.findMany({
             where: {
-              duplicateEventId: { in: rawRows.map((r) => r.id) },
+              OR: [
+                { duplicateEventId: { in: rawRows.map((r) => r.id) } },
+                { primaryEventId: { in: rawRows.map((r) => r.id) } },
+              ],
               status: "CONFIRMED_DUPLICATE",
             },
-            select: { duplicateEventId: true },
+            select: { primaryEventId: true, duplicateEventId: true },
           })
         : [];
     const confirmedDupSet = new Set(dupLinks.map((d) => d.duplicateEventId));
+
+    // §08 Preserve cross-method provenance (e.g. both MANUAL_FILE_IMPORT & ZKBIO_TIME)
+    const rawSourceById = new Map(rawRows.map((r) => [r.id, r.sourceKind]));
+    const extraSourcesByPrimaryId = new Map<string, Set<typeof rawRows[number]["sourceKind"]>>();
+    for (const dl of dupLinks) {
+      const dupSrc = rawSourceById.get(dl.duplicateEventId);
+      if (dupSrc) {
+        const set = extraSourcesByPrimaryId.get(dl.primaryEventId) ?? new Set();
+        set.add(dupSrc);
+        extraSourcesByPrimaryId.set(dl.primaryEventId, set);
+      }
+    }
 
     const activeRawRows = rawRows.filter(
       (r) => !reversedSet.has(r.importBatchId ?? "") && !confirmedDupSet.has(r.id),
@@ -515,15 +530,68 @@ export async function processEmployeeAttendanceWindow(params: {
       qualityFlags: r.qualityFlags,
     }));
 
-    const coverageWindows: CoverageWindow[] = coverageSegs.map((c) => ({
-      segmentId: c.id,
-      deviceId: c.deviceId,
-      branchId: c.branchId,
-      sourceKind: c.sourceKind,
-      rangeStartUtc: c.rangeStart.toISOString(),
-      rangeEndUtc: c.rangeEnd.toISOString(),
-      completeness: c.completeness,
-    }));
+    // Load active branch/org devices to detect split Entry/Exit topology (§04 & §16)
+    const activeOrgDevices = await tx.device.findMany({
+      where: {
+        organizationId: empRow.organizationId,
+        isActive: true,
+        ...(empRow.branchId
+          ? { OR: [{ branchId: null }, { branchId: empRow.branchId }] }
+          : {}),
+      },
+      select: { id: true, mode: true },
+    });
+    const entryOnlyDeviceIds = new Set(
+      activeOrgDevices
+        .filter((d) => d.mode === "CHECK_IN_ONLY" || d.mode === "DEPARTMENT_ENTRY")
+        .map((d) => d.id),
+    );
+    const exitOnlyDeviceIds = new Set(
+      activeOrgDevices
+        .filter((d) => d.mode === "CHECK_OUT_ONLY" || d.mode === "DEPARTMENT_EXIT")
+        .map((d) => d.id),
+    );
+    const hasSplitEntryExitTopology =
+      entryOnlyDeviceIds.size > 0 && exitOnlyDeviceIds.size > 0;
+
+    const coverageWindows: CoverageWindow[] = coverageSegs.map((c) => {
+      let effectiveCompleteness = c.completeness;
+      // §05 & §16: If hospital uses separate Entry (IN-01) and Exit (OUT-01) devices,
+      // a device-scoped coverage segment from only Entry (without overlapping Exit coverage)
+      // or only Exit (without overlapping Entry coverage) MUST remain PARTIAL!
+      if (
+        hasSplitEntryExitTopology &&
+        c.deviceId &&
+        (entryOnlyDeviceIds.has(c.deviceId) || exitOnlyDeviceIds.has(c.deviceId)) &&
+        (c.completeness === "RECEIVED" || c.completeness === "VERIFIED_COMPLETE")
+      ) {
+        const counterpartSet = entryOnlyDeviceIds.has(c.deviceId)
+          ? exitOnlyDeviceIds
+          : entryOnlyDeviceIds;
+        const hasCounterpart = coverageSegs.some(
+          (other) =>
+            other.id !== c.id &&
+            (other.completeness === "RECEIVED" ||
+              other.completeness === "VERIFIED_COMPLETE") &&
+            (other.deviceId === null ||
+              (other.deviceId !== null && counterpartSet.has(other.deviceId))) &&
+            other.rangeEnd > c.rangeStart &&
+            other.rangeStart < c.rangeEnd,
+        );
+        if (!hasCounterpart) {
+          effectiveCompleteness = "PARTIAL";
+        }
+      }
+      return {
+        segmentId: c.id,
+        deviceId: c.deviceId,
+        branchId: c.branchId,
+        sourceKind: c.sourceKind,
+        rangeStartUtc: c.rangeStart.toISOString(),
+        rangeEndUtc: c.rangeEnd.toISOString(),
+        completeness: effectiveCompleteness,
+      };
+    });
 
     const rosterDayOverrides: Record<string, "DAY_OFF" | "FLEXIBLE_DAY"> = {};
     const rosterFlexibleRequiredSec: Record<string, number> = {};
@@ -558,6 +626,10 @@ export async function processEmployeeAttendanceWindow(params: {
         const sv = r.shiftTemplateVersionId
           ? shiftVerMap.get(r.shiftTemplateVersionId)
           : undefined;
+        const startLocalYmd = formatLocalDate(
+          utcToLocalParts(r.startAt!, tz),
+        );
+        const endLocalYmd = formatLocalDate(utcToLocalParts(r.endAt!, tz));
         return {
           rosterAssignmentId: r.id,
           shiftTemplateVersionId: r.shiftTemplateVersionId,
@@ -566,7 +638,7 @@ export async function processEmployeeAttendanceWindow(params: {
           startAtUtc: r.startAt!.toISOString(),
           endAtUtc: r.endAt!.toISOString(),
           requiredSeconds: r.requiredSeconds,
-          crossesMidnight: sv?.crossesMidnight ?? false,
+          crossesMidnight: sv?.crossesMidnight ?? startLocalYmd !== endLocalYmd,
           checkInWindowBeforeSec: sv?.checkInWindowBeforeSec ?? 7200,
           checkInWindowAfterSec: sv?.checkInWindowAfterSec ?? 14_400,
           checkOutWindowBeforeSec: sv?.checkOutWindowBeforeSec ?? 14_400,
@@ -627,8 +699,27 @@ export async function processEmployeeAttendanceWindow(params: {
     for (const proposed of output.results) {
       const key = `${proposed.businessDate}:${proposed.resultKey}`;
       const prior = existingMap.get(key);
+
+      // Merge cross-method acquisition provenance onto sources (§08) BEFORE diff/skip check!
+      const mergedSources = new Set(proposed.sources);
+      for (const prov of proposed.provenance) {
+        if (prov.kind === "RAW_EVENT") {
+          const extra = extraSourcesByPrimaryId.get(prov.refId);
+          if (extra) {
+            for (const s of extra) mergedSources.add(s);
+          }
+        }
+      }
+      const mergedSourcesArr = [...mergedSources];
+      const sourcesChanged = Boolean(
+        prior &&
+          (prior.sources.length !== mergedSourcesArr.length ||
+            mergedSourcesArr.some((s) => !prior.sources.includes(s))),
+      );
+
       const isDifferent =
         !prior ||
+        sourcesChanged ||
         prior.workedSeconds !== proposed.workedSeconds ||
         prior.overtimeSeconds !== proposed.overtimeSeconds ||
         prior.lateSeconds !== proposed.lateSeconds ||
@@ -733,7 +824,7 @@ export async function processEmployeeAttendanceWindow(params: {
           exceptionCount: output.exceptions.filter(
             (e) => e.businessDate === proposed.businessDate,
           ).length,
-          sources: proposed.sources,
+          sources: mergedSourcesArr,
           policyVersionId:
             proposed.policyVersionId &&
             !proposed.policyVersionId.startsWith("00000000-0000")
@@ -745,6 +836,7 @@ export async function processEmployeeAttendanceWindow(params: {
           explanation: {
             trace: proposed.trace,
             narrative: proposed.narrative,
+            postShiftSeconds: proposed.postShiftSeconds,
           } as Prisma.InputJsonValue,
           revision: { increment: 1 },
           computedAt: new Date(),
@@ -791,7 +883,7 @@ export async function processEmployeeAttendanceWindow(params: {
           exceptionCount: output.exceptions.filter(
             (e) => e.businessDate === proposed.businessDate,
           ).length,
-          sources: proposed.sources,
+          sources: mergedSourcesArr,
           policyVersionId:
             proposed.policyVersionId &&
             !proposed.policyVersionId.startsWith("00000000-0000")
@@ -803,6 +895,7 @@ export async function processEmployeeAttendanceWindow(params: {
           explanation: {
             trace: proposed.trace,
             narrative: proposed.narrative,
+            postShiftSeconds: proposed.postShiftSeconds,
           } as Prisma.InputJsonValue,
         },
       });
@@ -841,6 +934,34 @@ export async function processEmployeeAttendanceWindow(params: {
             refId: p.refId,
           })),
           skipDuplicates: true,
+        });
+      }
+    }
+
+    // Remove superseded unlocked resultKey rows on evaluated business dates (e.g. "DAY" -> "SHIFT:<id>" on Late Shift Assignment, or replaced shifts)
+    const emittedKeys = new Set(
+      output.results.map((r) => `${r.businessDate}:${r.resultKey}`),
+    );
+    const supersededRows = existingRows.filter((er) => {
+      const ymd = dateColToYmd(er.businessDate);
+      if (emittedKeys.has(`${ymd}:${er.resultKey}`)) return false;
+      if (
+        (er.lockState === "LOCKED" || lockedDates.includes(ymd)) &&
+        !params.allowLockedOverwrite
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (supersededRows.length > 0) {
+      changedCount += supersededRows.length;
+      if (!params.preview) {
+        const supersededIds = supersededRows.map((sr) => sr.id);
+        await tx.workSession.deleteMany({
+          where: { resultId: { in: supersededIds } },
+        });
+        await tx.attendanceResult.deleteMany({
+          where: { id: { in: supersededIds } },
         });
       }
     }

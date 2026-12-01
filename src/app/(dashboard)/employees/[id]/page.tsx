@@ -8,7 +8,7 @@ import {
   type FormEvent,
 } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import {
   PageHeader,
   Breadcrumb,
@@ -37,6 +37,8 @@ function EmployeeProfileWorkspace() {
   const searchParams = useSearchParams();
   const activeTab = searchParams.get("tab") ?? "overview";
 
+  const locale = useLocale();
+  const isAr = locale === "ar";
   const t = useTranslations("employees");
   const tc = useTranslations("common");
   const ta = useTranslations("attendance");
@@ -57,9 +59,16 @@ function EmployeeProfileWorkspace() {
 
   const todayYmd = new Date().toISOString().slice(0, 10);
 
-  // Direct Profile Action Modals (§03)
+  // Direct Profile Action Modals (§14 Unified 4-Mode Employee Attendance Config)
   const [arrangementModal, setArrangementModal] = useState<{
-    workMode: "SCHEDULED_ROSTER" | "FLEXIBLE" | "OPEN";
+    workMode: "FIXED_HOURS" | "SCHEDULED_ROSTER" | "FLEXIBLE" | "OPEN";
+    fixedStartLocal: string;
+    fixedEndLocal: string;
+    workingDays: number[];
+    graceInMinutes: string;
+    graceOutMinutes: string;
+    maxSessionHours: string;
+    rollingWindowHours: string;
     policyId: string;
     rosterGroupId: string;
     calendarId: string;
@@ -68,6 +77,7 @@ function EmployeeProfileWorkspace() {
     requiredMonthlyHours: string;
     effectiveFrom: string;
     reason: string;
+    showAdvanced: boolean;
   } | null>(null);
 
   const [assignShiftModal, setAssignShiftModal] = useState<{
@@ -159,14 +169,44 @@ function EmployeeProfileWorkspace() {
   > | null;
 
   function openArrangementPreset(
-    presetMode?: "SCHEDULED_ROSTER" | "FLEXIBLE" | "OPEN",
+    presetMode?: "FIXED_HOURS" | "SCHEDULED_ROSTER" | "FLEXIBLE" | "OPEN",
   ) {
     const curMode =
       presetMode ??
-      ((profile?.workMode as "SCHEDULED_ROSTER" | "FLEXIBLE" | "OPEN") ??
-        "SCHEDULED_ROSTER");
+      ((profile?.workMode as
+        | "FIXED_HOURS"
+        | "SCHEDULED_ROSTER"
+        | "FLEXIBLE"
+        | "OPEN") ?? "SCHEDULED_ROSTER");
+    const curDays = Array.isArray(profile?.workingDays)
+      ? (profile.workingDays as number[])
+      : [6, 0, 1, 2, 3];
     setArrangementModal({
       workMode: curMode,
+      fixedStartLocal: profile?.fixedStartLocal
+        ? String(profile.fixedStartLocal)
+        : "08:00",
+      fixedEndLocal: profile?.fixedEndLocal
+        ? String(profile.fixedEndLocal)
+        : "16:00",
+      workingDays: curDays,
+      graceInMinutes:
+        profile?.graceInMinutes !== null && profile?.graceInMinutes !== undefined
+          ? String(profile.graceInMinutes)
+          : "15",
+      graceOutMinutes:
+        profile?.graceOutMinutes !== null && profile?.graceOutMinutes !== undefined
+          ? String(profile.graceOutMinutes)
+          : "0",
+      maxSessionHours:
+        profile?.maxSessionHours !== null && profile?.maxSessionHours !== undefined
+          ? String(profile.maxSessionHours)
+          : "18",
+      rollingWindowHours:
+        profile?.rollingWindowHours !== null &&
+        profile?.rollingWindowHours !== undefined
+          ? String(profile.rollingWindowHours)
+          : "24",
       policyId: activePolicyObj ? String(activePolicyObj.id) : "",
       rosterGroupId: profile?.rosterGroupId
         ? String(profile.rosterGroupId)
@@ -183,6 +223,7 @@ function EmployeeProfileWorkspace() {
         : "",
       effectiveFrom: todayYmd,
       reason: "",
+      showAdvanced: false,
     });
   }
 
@@ -191,25 +232,58 @@ function EmployeeProfileWorkspace() {
     if (!arrangementModal) return;
     setSubmitting(true);
     try {
+      const mode = arrangementModal.workMode;
       const res = await fetch(`/api/v1/employees/${employeeId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           op: "CHANGE_ARRANGEMENT",
           data: {
-            workMode: arrangementModal.workMode,
+            workMode: mode,
+            fixedStartLocal:
+              mode === "FIXED_HOURS" ? arrangementModal.fixedStartLocal : null,
+            fixedEndLocal:
+              mode === "FIXED_HOURS" ? arrangementModal.fixedEndLocal : null,
+            workingDays:
+              mode === "FIXED_HOURS" || mode === "FLEXIBLE"
+                ? arrangementModal.workingDays
+                : undefined,
+            graceInMinutes:
+              mode === "FIXED_HOURS" && arrangementModal.graceInMinutes !== ""
+                ? Number(arrangementModal.graceInMinutes)
+                : null,
+            graceOutMinutes:
+              mode === "FIXED_HOURS" && arrangementModal.graceOutMinutes !== ""
+                ? Number(arrangementModal.graceOutMinutes)
+                : null,
+            maxSessionHours:
+              mode === "OPEN" && arrangementModal.maxSessionHours !== ""
+                ? Number(arrangementModal.maxSessionHours)
+                : null,
+            rollingWindowHours:
+              mode === "OPEN" && arrangementModal.rollingWindowHours !== ""
+                ? Number(arrangementModal.rollingWindowHours)
+                : null,
             policyId: arrangementModal.policyId || null,
-            rosterGroupId: arrangementModal.rosterGroupId || null,
+            rosterGroupId:
+              mode === "SCHEDULED_ROSTER"
+                ? arrangementModal.rosterGroupId || null
+                : null,
             calendarId: arrangementModal.calendarId || null,
-            requiredDailySeconds: arrangementModal.requiredDailyHours
-              ? Math.round(Number(arrangementModal.requiredDailyHours) * 3600)
-              : null,
-            requiredWeeklySeconds: arrangementModal.requiredWeeklyHours
-              ? Math.round(Number(arrangementModal.requiredWeeklyHours) * 3600)
-              : null,
-            requiredMonthlySeconds: arrangementModal.requiredMonthlyHours
-              ? Math.round(Number(arrangementModal.requiredMonthlyHours) * 3600)
-              : null,
+            requiredDailySeconds:
+              mode === "FLEXIBLE" && arrangementModal.requiredDailyHours
+                ? Math.round(Number(arrangementModal.requiredDailyHours) * 3600)
+                : mode === "OPEN"
+                  ? 0
+                  : null,
+            requiredWeeklySeconds:
+              mode === "FLEXIBLE" && arrangementModal.requiredWeeklyHours
+                ? Math.round(Number(arrangementModal.requiredWeeklyHours) * 3600)
+                : null,
+            requiredMonthlySeconds:
+              mode === "FLEXIBLE" && arrangementModal.requiredMonthlyHours
+                ? Math.round(Number(arrangementModal.requiredMonthlyHours) * 3600)
+                : null,
             effectiveFrom: arrangementModal.effectiveFrom,
             reason: arrangementModal.reason || undefined,
           },
@@ -1197,7 +1271,7 @@ function EmployeeProfileWorkspace() {
         </DataCard>
       )}
 
-      {/* Effective-Dated Work Mode, Policy & Roster Group Modal */}
+      {/* §14 Unified 4-Mode Employee Attendance Configuration Modal */}
       <Modal
         open={Boolean(arrangementModal)}
         onClose={() => setArrangementModal(null)}
@@ -1211,6 +1285,7 @@ function EmployeeProfileWorkspace() {
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-950">
               {t("effectiveDateProtectionHint")}
             </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <FormField label={t("workModeLabel")} required>
                 <Select
@@ -1219,12 +1294,18 @@ function EmployeeProfileWorkspace() {
                     setArrangementModal({
                       ...arrangementModal,
                       workMode: e.target.value as
+                        | "FIXED_HOURS"
                         | "SCHEDULED_ROSTER"
                         | "FLEXIBLE"
                         | "OPEN",
                     })
                   }
                 >
+                  <option value="FIXED_HOURS">
+                    {isAr
+                      ? "ساعات عمل ثابتة (Fixed Working Hours)"
+                      : "Fixed Working Hours"}
+                  </option>
                   <option value="SCHEDULED_ROSTER">
                     {t("modeScheduledRoster")}
                   </option>
@@ -1232,6 +1313,7 @@ function EmployeeProfileWorkspace() {
                   <option value="OPEN">{t("modeOpen")}</option>
                 </Select>
               </FormField>
+
               <FormField label={tc("effectiveFrom")} required>
                 <Input
                   type="date"
@@ -1245,24 +1327,86 @@ function EmployeeProfileWorkspace() {
                   }
                 />
               </FormField>
-              <FormField label={t("assignedPolicy")}>
-                <Select
-                  value={arrangementModal.policyId}
-                  onChange={(e) =>
-                    setArrangementModal({
-                      ...arrangementModal,
-                      policyId: e.target.value,
-                    })
-                  }
-                >
-                  <option value="">{tc("default")}</option>
-                  {(catalogs.policies ?? []).map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.code} — {localizedName(p.nameAr, p.name)}
-                    </option>
-                  ))}
-                </Select>
-              </FormField>
+
+              {/* Mode 1: Fixed Working Hours */}
+              {arrangementModal.workMode === "FIXED_HOURS" && (
+                <>
+                  <FormField
+                    label={isAr ? "وقت بدء الدوام" : "Start Time"}
+                    required
+                  >
+                    <Input
+                      type="time"
+                      required
+                      value={arrangementModal.fixedStartLocal}
+                      onChange={(e) =>
+                        setArrangementModal({
+                          ...arrangementModal,
+                          fixedStartLocal: e.target.value,
+                        })
+                      }
+                    />
+                  </FormField>
+                  <FormField
+                    label={isAr ? "وقت انتهاء الدوام" : "End Time"}
+                    required
+                  >
+                    <Input
+                      type="time"
+                      required
+                      value={arrangementModal.fixedEndLocal}
+                      onChange={(e) =>
+                        setArrangementModal({
+                          ...arrangementModal,
+                          fixedEndLocal: e.target.value,
+                        })
+                      }
+                    />
+                  </FormField>
+                  <FormField
+                    label={
+                      isAr
+                        ? "سماحية الحضور (بالدقائق)"
+                        : "Check-In Grace (Minutes)"
+                    }
+                  >
+                    <Input
+                      type="number"
+                      min={0}
+                      max={240}
+                      value={arrangementModal.graceInMinutes}
+                      onChange={(e) =>
+                        setArrangementModal({
+                          ...arrangementModal,
+                          graceInMinutes: e.target.value,
+                        })
+                      }
+                    />
+                  </FormField>
+                  <FormField
+                    label={
+                      isAr
+                        ? "سماحية الانصراف (بالدقائق)"
+                        : "Check-Out Grace (Minutes)"
+                    }
+                  >
+                    <Input
+                      type="number"
+                      min={0}
+                      max={240}
+                      value={arrangementModal.graceOutMinutes}
+                      onChange={(e) =>
+                        setArrangementModal({
+                          ...arrangementModal,
+                          graceOutMinutes: e.target.value,
+                        })
+                      }
+                    />
+                  </FormField>
+                </>
+              )}
+
+              {/* Mode 2: Scheduled Shifts (Roster) */}
               {arrangementModal.workMode === "SCHEDULED_ROSTER" && (
                 <FormField label={t("rosterGroup")}>
                   <Select
@@ -1283,70 +1427,218 @@ function EmployeeProfileWorkspace() {
                   </Select>
                 </FormField>
               )}
-              <FormField label={t("assignedCalendar")}>
-                <Select
-                  value={arrangementModal.calendarId}
-                  onChange={(e) =>
-                    setArrangementModal({
-                      ...arrangementModal,
-                      calendarId: e.target.value,
-                    })
-                  }
-                >
-                  <option value="">{tc("default")}</option>
-                  {(catalogs.calendars ?? []).map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.code} — {c.name}
-                    </option>
-                  ))}
-                </Select>
-              </FormField>
-              <FormField label={t("dailyHoursTarget")}>
-                <Input
-                  type="number"
-                  min={0}
-                  max={24}
-                  step={0.5}
-                  value={arrangementModal.requiredDailyHours}
-                  onChange={(e) =>
-                    setArrangementModal({
-                      ...arrangementModal,
-                      requiredDailyHours: e.target.value,
-                    })
-                  }
-                />
-              </FormField>
-              <FormField label={t("weeklyHoursTarget")}>
-                <Input
-                  type="number"
-                  min={0}
-                  max={168}
-                  step={0.5}
-                  value={arrangementModal.requiredWeeklyHours}
-                  onChange={(e) =>
-                    setArrangementModal({
-                      ...arrangementModal,
-                      requiredWeeklyHours: e.target.value,
-                    })
-                  }
-                />
-              </FormField>
-              <FormField label={t("monthlyHoursTarget")}>
-                <Input
-                  type="number"
-                  min={0}
-                  max={744}
-                  step={1}
-                  value={arrangementModal.requiredMonthlyHours}
-                  onChange={(e) =>
-                    setArrangementModal({
-                      ...arrangementModal,
-                      requiredMonthlyHours: e.target.value,
-                    })
-                  }
-                />
-              </FormField>
+
+              {/* Mode 3: Flexible Required Hours */}
+              {arrangementModal.workMode === "FLEXIBLE" && (
+                <>
+                  <FormField label={t("dailyHoursTarget")}>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={24}
+                      step={0.5}
+                      value={arrangementModal.requiredDailyHours}
+                      onChange={(e) =>
+                        setArrangementModal({
+                          ...arrangementModal,
+                          requiredDailyHours: e.target.value,
+                        })
+                      }
+                    />
+                  </FormField>
+                  <FormField label={t("weeklyHoursTarget")}>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={168}
+                      step={0.5}
+                      value={arrangementModal.requiredWeeklyHours}
+                      onChange={(e) =>
+                        setArrangementModal({
+                          ...arrangementModal,
+                          requiredWeeklyHours: e.target.value,
+                        })
+                      }
+                    />
+                  </FormField>
+                  <FormField label={t("monthlyHoursTarget")}>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={744}
+                      step={1}
+                      value={arrangementModal.requiredMonthlyHours}
+                      onChange={(e) =>
+                        setArrangementModal({
+                          ...arrangementModal,
+                          requiredMonthlyHours: e.target.value,
+                        })
+                      }
+                    />
+                  </FormField>
+                </>
+              )}
+
+              {/* Mode 4: Open Attendance (No Fixed Schedule) */}
+              {arrangementModal.workMode === "OPEN" && (
+                <>
+                  <FormField
+                    label={
+                      isAr
+                        ? "نافذة يوم العمل المتدحرجة (ساعات)"
+                        : "Rolling Workday Window (Hours)"
+                    }
+                  >
+                    <Input
+                      type="number"
+                      min={8}
+                      max={48}
+                      value={arrangementModal.rollingWindowHours}
+                      onChange={(e) =>
+                        setArrangementModal({
+                          ...arrangementModal,
+                          rollingWindowHours: e.target.value,
+                        })
+                      }
+                    />
+                  </FormField>
+                  <FormField
+                    label={
+                      isAr
+                        ? "الحد الأقصى للجلسة الواحدة (ساعات)"
+                        : "Maximum Session Duration (Hours)"
+                    }
+                  >
+                    <Input
+                      type="number"
+                      min={4}
+                      max={36}
+                      value={arrangementModal.maxSessionHours}
+                      onChange={(e) =>
+                        setArrangementModal({
+                          ...arrangementModal,
+                          maxSessionHours: e.target.value,
+                        })
+                      }
+                    />
+                  </FormField>
+                </>
+              )}
             </div>
+
+            {/* Working Days Selector (for Fixed & Flexible Modes) */}
+            {(arrangementModal.workMode === "FIXED_HOURS" ||
+              arrangementModal.workMode === "FLEXIBLE") && (
+              <div className="space-y-1.5">
+                <span className="block text-xs font-semibold text-slate-700">
+                  {isAr ? "أيام العمل الأسبوعية" : "Weekly Working Days"}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { dow: 6, ar: "السبت", en: "Sat" },
+                    { dow: 0, ar: "الأحد", en: "Sun" },
+                    { dow: 1, ar: "الإثنين", en: "Mon" },
+                    { dow: 2, ar: "الثلاثاء", en: "Tue" },
+                    { dow: 3, ar: "الأربعاء", en: "Wed" },
+                    { dow: 4, ar: "الخميس", en: "Thu" },
+                    { dow: 5, ar: "الجمعة", en: "Fri" },
+                  ].map((d) => {
+                    const checked = arrangementModal.workingDays.includes(d.dow);
+                    return (
+                      <label
+                        key={d.dow}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
+                          checked
+                            ? "border-emerald-500 bg-emerald-50 text-emerald-900"
+                            : "border-slate-200 bg-white text-slate-600"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            const next = checked
+                              ? arrangementModal.workingDays.filter(
+                                  (x) => x !== d.dow,
+                                )
+                              : [...arrangementModal.workingDays, d.dow];
+                            setArrangementModal({
+                              ...arrangementModal,
+                              workingDays: next,
+                            });
+                          }}
+                        />
+                        <span>{isAr ? d.ar : d.en}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Collapsible Advanced Settings (§14) */}
+            <div className="border-t border-slate-200 pt-3">
+              <button
+                type="button"
+                onClick={() =>
+                  setArrangementModal({
+                    ...arrangementModal,
+                    showAdvanced: !arrangementModal.showAdvanced,
+                  })
+                }
+                className="text-xs font-semibold text-slate-600 hover:text-slate-900 underline"
+              >
+                {arrangementModal.showAdvanced
+                  ? isAr
+                    ? "إخفاء الإعدادات المتقدمة (السياسة والتقويم)"
+                    : "Hide Advanced Settings (Policy & Calendar Override)"
+                  : isAr
+                    ? "إعدادات متقدمة (تخصيص سياسة الحضور أو التقويم)"
+                    : "Advanced Settings (Custom Policy & Calendar Override)"}
+              </button>
+
+              {arrangementModal.showAdvanced && (
+                <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <FormField label={t("assignedPolicy")}>
+                    <Select
+                      value={arrangementModal.policyId}
+                      onChange={(e) =>
+                        setArrangementModal({
+                          ...arrangementModal,
+                          policyId: e.target.value,
+                        })
+                      }
+                    >
+                      <option value="">{tc("default")}</option>
+                      {(catalogs.policies ?? []).map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.code} — {localizedName(p.nameAr, p.name)}
+                        </option>
+                      ))}
+                    </Select>
+                  </FormField>
+                  <FormField label={t("assignedCalendar")}>
+                    <Select
+                      value={arrangementModal.calendarId}
+                      onChange={(e) =>
+                        setArrangementModal({
+                          ...arrangementModal,
+                          calendarId: e.target.value,
+                        })
+                      }
+                    >
+                      <option value="">{tc("default")}</option>
+                      {(catalogs.calendars ?? []).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.code} — {c.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </FormField>
+                </div>
+              )}
+            </div>
+
             <FormField label={tc("reason")}>
               <Input
                 value={arrangementModal.reason}

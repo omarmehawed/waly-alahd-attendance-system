@@ -7,16 +7,7 @@ import {
 import { AppError } from "@/shared/api/kit";
 
 // =============================================================================
-// §14 Deterministic 7-Level Attendance Policy Precedence Resolver
-// -----------------------------------------------------------------------------
-//  1. Approved employee-specific temporary override
-//  2. Employee-specific policy
-//  3. Employee group or team policy
-//  4. Department policy
-//  5. Branch policy
-//  6. Organization default policy
-//  7. System default
-// Rejects conflicting equal-precedence assignments on the same date!
+// §14 Deterministic 7-Level Attendance Policy & 4-Mode Precedence Resolver
 // =============================================================================
 
 export interface EmployeeScopeContext {
@@ -72,7 +63,7 @@ export async function resolvePoliciesForDateRange(
     scopeFilters.push({ scopeType: "EMPLOYEE_GROUP" as never, scopeId: gid });
   }
 
-  const [assignments, overrides, arrangements, org] = await Promise.all([
+  const [assignments, overrides, arrangements, empRecord, org] = await Promise.all([
     tx.policyAssignment.findMany({
       where: {
         organizationId: emp.organizationId,
@@ -109,6 +100,22 @@ export async function resolvePoliciesForDateRange(
       },
       orderBy: [{ effectiveFrom: "desc" }, { createdAt: "desc" }],
     }),
+    tx.employee.findUnique({
+      where: { id: emp.employeeId },
+      select: {
+        workMode: true,
+        requiredDailySeconds: true,
+        requiredWeeklySeconds: true,
+        requiredMonthlySeconds: true,
+        fixedStartLocal: true,
+        fixedEndLocal: true,
+        workingDays: true,
+        graceInMinutes: true,
+        graceOutMinutes: true,
+        maxSessionHours: true,
+        rollingWindowHours: true,
+      },
+    }),
     tx.organization.findUnique({
       where: { id: emp.organizationId },
       select: {
@@ -122,7 +129,6 @@ export async function resolvePoliciesForDateRange(
     }),
   ]);
 
-  // Preload any override or work-arrangement target policies
   const extraPolicyIds = [
     ...overrides.map((o) => o.policyId),
     ...arrangements.map((a) => a.policyId),
@@ -154,12 +160,10 @@ export async function resolvePoliciesForDateRange(
   for (const ymd of datesYmd) {
     const dt = new Date(`${ymd}T00:00:00.000Z`);
 
-    // 1. Check approved temporary override first (Precedence 1)
     const activeOverride = overrides.find(
       (o) => o.dateFrom <= dt && o.dateTo >= dt,
     );
 
-    // Resolve underlying base policy from levels 2..7
     const matchingAssignments = assignments.filter(
       (a) =>
         a.effectiveFrom <= dt &&
@@ -181,7 +185,6 @@ export async function resolvePoliciesForDateRange(
       }
     }
 
-    // Reject distinct conflicting policies at equal precedence!
     const distinctPolicyIds = new Set(chosenList.map((c) => c.policyId));
     if (distinctPolicyIds.size > 1) {
       throw new AppError(
@@ -241,13 +244,14 @@ export async function resolvePoliciesForDateRange(
       };
     }
 
-    // Apply Effective-Dated EmployeeWorkArrangement (Level 2 employee arrangement)
+    // Apply Effective-Dated EmployeeWorkArrangement (or direct Employee 4-mode config — §14)
     const activeArrangement = arrangements.find(
       (ar) => ar.effectiveFrom <= dt && (!ar.effectiveTo || ar.effectiveTo >= dt),
     );
-    if (activeArrangement) {
+    const effectiveModeSource = activeArrangement ?? empRecord;
+    if (effectiveModeSource) {
       let arrConfigPatch: Record<string, unknown> = {};
-      if (activeArrangement.policyId && bestLevel > 2) {
+      if (activeArrangement?.policyId && bestLevel > 2) {
         const arrPol = overridePolicyMap.get(activeArrangement.policyId);
         const arrVer = arrPol?.versions[0];
         if (arrPol && arrVer) {
@@ -266,33 +270,81 @@ export async function resolvePoliciesForDateRange(
           };
         }
       }
-      if (activeArrangement.workMode === "FLEXIBLE" && resolved.config.attendanceType === "SHIFT_BASED") {
+
+      if (effectiveModeSource.workMode === "FIXED_HOURS") {
+        arrConfigPatch = {
+          ...arrConfigPatch,
+          attendanceType: "FIXED",
+          requireExplicitShiftForRoster: false,
+          scheduledStartLocal:
+            effectiveModeSource.fixedStartLocal ??
+            resolved.config.scheduledStartLocal ??
+            org?.defaultWorkStart ??
+            "08:00",
+          scheduledEndLocal:
+            effectiveModeSource.fixedEndLocal ??
+            resolved.config.scheduledEndLocal ??
+            org?.defaultWorkEnd ??
+            "16:00",
+        };
+      } else if (effectiveModeSource.workMode === "SCHEDULED_ROSTER") {
+        if (activeArrangement && resolved.config.attendanceType === "SHIFT_BASED") {
+          arrConfigPatch = {
+            ...arrConfigPatch,
+            requireExplicitShiftForRoster: true,
+          };
+        }
+      } else if (effectiveModeSource.workMode === "FLEXIBLE") {
         arrConfigPatch = {
           ...arrConfigPatch,
           attendanceType: "FLEXIBLE",
           calculationMethod: "FLEXIBLE_ACCUMULATION",
+          requireExplicitShiftForRoster: false,
           scheduledStartLocal: null,
           scheduledEndLocal: null,
         };
-      } else if (activeArrangement.workMode === "OPEN" && resolved.config.attendanceType === "SHIFT_BASED") {
+      } else if (effectiveModeSource.workMode === "OPEN") {
         arrConfigPatch = {
           ...arrConfigPatch,
           attendanceType: "OPEN",
           calculationMethod: "ALL_PAIRED_SESSIONS",
+          requireExplicitShiftForRoster: false,
           scheduledStartLocal: null,
           scheduledEndLocal: null,
-          dailyRequiredSeconds: 0,
+          workingDays: [0, 1, 2, 3, 4, 5, 6],
+          dailyRequiredSeconds: effectiveModeSource.requiredDailySeconds ?? 0,
         };
       }
-      if (activeArrangement.requiredDailySeconds !== null) {
-        arrConfigPatch.dailyRequiredSeconds = activeArrangement.requiredDailySeconds;
+
+      if (
+        effectiveModeSource.workMode !== "OPEN" &&
+        effectiveModeSource.workingDays &&
+        effectiveModeSource.workingDays.length > 0
+      ) {
+        arrConfigPatch.workingDays = effectiveModeSource.workingDays;
       }
-      if (activeArrangement.requiredWeeklySeconds !== null) {
-        arrConfigPatch.weeklyRequiredSeconds = activeArrangement.requiredWeeklySeconds;
+      if (effectiveModeSource.graceInMinutes !== null && effectiveModeSource.graceInMinutes !== undefined) {
+        arrConfigPatch.graceInSeconds = effectiveModeSource.graceInMinutes * 60;
       }
-      if (activeArrangement.requiredMonthlySeconds !== null) {
-        arrConfigPatch.monthlyRequiredSeconds = activeArrangement.requiredMonthlySeconds;
+      if (effectiveModeSource.graceOutMinutes !== null && effectiveModeSource.graceOutMinutes !== undefined) {
+        arrConfigPatch.graceOutSeconds = effectiveModeSource.graceOutMinutes * 60;
       }
+      if (effectiveModeSource.maxSessionHours !== null && effectiveModeSource.maxSessionHours !== undefined) {
+        arrConfigPatch.maxSessionSeconds = effectiveModeSource.maxSessionHours * 3600;
+      }
+      if (effectiveModeSource.rollingWindowHours !== null && effectiveModeSource.rollingWindowHours !== undefined) {
+        arrConfigPatch.rollingWorkdayWindowSeconds = effectiveModeSource.rollingWindowHours * 3600;
+      }
+      if (effectiveModeSource.requiredDailySeconds !== null && effectiveModeSource.requiredDailySeconds !== undefined) {
+        arrConfigPatch.dailyRequiredSeconds = effectiveModeSource.requiredDailySeconds;
+      }
+      if (effectiveModeSource.requiredWeeklySeconds !== null && effectiveModeSource.requiredWeeklySeconds !== undefined) {
+        arrConfigPatch.weeklyRequiredSeconds = effectiveModeSource.requiredWeeklySeconds;
+      }
+      if (effectiveModeSource.requiredMonthlySeconds !== null && effectiveModeSource.requiredMonthlySeconds !== undefined) {
+        arrConfigPatch.requiredMonthlySeconds = effectiveModeSource.requiredMonthlySeconds;
+      }
+
       if (Object.keys(arrConfigPatch).length > 0) {
         resolved = {
           ...resolved,
@@ -304,7 +356,6 @@ export async function resolvePoliciesForDateRange(
       }
     }
 
-    // Apply Level-1 Temporary Override if present
     if (activeOverride) {
       if (activeOverride.policyId) {
         const ovPol = overridePolicyMap.get(activeOverride.policyId);

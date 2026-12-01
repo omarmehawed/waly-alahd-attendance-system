@@ -6,9 +6,10 @@ import {
   getSourceManagerOverview,
   registerLocalZkbioAgent,
   switchActiveSource,
+  updateAcquisitionAuthorization,
+  UpdateAcquisitionAuthSchema,
 } from "@/modules/source-manager/service";
 import { probeZkbioTimeApiCompatibility } from "@/modules/source-manager/zkbio.service";
-import { admsState } from "@/modules/source-manager/adms.service";
 import { assertPermission } from "@/security/rbac";
 
 export const GET = apiHandler(
@@ -17,11 +18,7 @@ export const GET = apiHandler(
     permission: "sources:view",
   },
   async () => {
-    const overview = await getSourceManagerOverview();
-    return {
-      ...overview,
-      admsDiagnostics: admsState.getDiagnostics(),
-    };
+    return getSourceManagerOverview();
   },
 );
 
@@ -30,6 +27,10 @@ export const POST = apiHandler(
     routePattern: "POST /api/v1/sources",
     permission: "sources:view",
     bodySchema: z.discriminatedUnion("op", [
+      z.object({
+        op: z.literal("UPDATE_AUTH"),
+        data: UpdateAcquisitionAuthSchema,
+      }),
       z.object({
         op: z.literal("SWITCH_MODE"),
         targetMode: z.enum([
@@ -58,14 +59,17 @@ export const POST = apiHandler(
     ]),
   },
   async ({ actor, body }) => {
+    if (body.op === "UPDATE_AUTH") {
+      assertPermission(actor, "sources:switch");
+      return updateAcquisitionAuthorization(actor, body.data);
+    }
+
     if (body.op === "SWITCH_MODE") {
       assertPermission(actor, "sources:switch");
-      const res = await switchActiveSource(actor, {
+      return switchActiveSource(actor, {
         targetMode: body.targetMode,
         reason: body.reason,
       });
-      admsState.invalidateAll();
-      return res;
     }
 
     if (body.op === "CONFIGURE") {

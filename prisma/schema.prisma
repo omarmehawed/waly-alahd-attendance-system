@@ -52,6 +52,7 @@ enum RosterCellType {
 }
 
 enum WorkArrangementMode {
+  FIXED_HOURS
   SCHEDULED_ROSTER
   FLEXIBLE
   OPEN
@@ -239,6 +240,7 @@ enum AttendanceStatus {
   OFF_DAY
   INCOMPLETE
   PENDING_DATA
+  AWAITING_SHIFT
   UNSCHEDULED_WORK
   NOT_EVALUATED
 }
@@ -821,6 +823,13 @@ model Employee {
   requiredDailySeconds  Int?
   requiredWeeklySeconds Int?
   requiredMonthlySeconds Int?
+  fixedStartLocal       String?
+  fixedEndLocal         String?
+  workingDays           Int[]    @default([])
+  graceInMinutes        Int?
+  graceOutMinutes       Int?
+  maxSessionHours       Int?
+  rollingWindowHours    Int?
   attendanceNotes   String?
   calendarId        String?  @db.Uuid
   hrEventVersion    BigInt?  // last applied HR event_version (ordering)
@@ -879,6 +888,13 @@ model EmployeeWorkArrangement {
   requiredDailySeconds   Int?
   requiredWeeklySeconds  Int?
   requiredMonthlySeconds Int?
+  fixedStartLocal        String?
+  fixedEndLocal          String?
+  workingDays            Int[]               @default([])
+  graceInMinutes         Int?
+  graceOutMinutes        Int?
+  maxSessionHours        Int?
+  rollingWindowHours     Int?
   effectiveFrom          DateTime            @db.Date
   effectiveTo            DateTime?           @db.Date
   reason                 String?
@@ -1023,6 +1039,10 @@ model IntegrationSource {
 model ActiveSourceConfiguration {
   id             Int        @id @default(1)
   mode           SourceMode @default(DISABLED)
+  autoSyncEnabled     Boolean @default(false)
+  manualImportEnabled Boolean @default(true)
+  admsRetired         Boolean @default(true)
+  maintenanceLocked   Boolean @default(false)
   configVersion  Int        @default(1)
   activatedAt    DateTime?  @db.Timestamptz(3)
   activatedBy    String?
@@ -1196,6 +1216,9 @@ model ImportBatch {
   mapping         Json?
   timezone        String?
   defaultDeviceId String?     @db.Uuid // explicit admin choice only
+  importSessionGroupId String? @db.Uuid
+  outOfPeriodCount Int        @default(0)
+  lockedConflictCount Int     @default(0)
   coverageFrom    DateTime?   @db.Timestamptz(3)
   coverageTo      DateTime?   @db.Timestamptz(3)
   coverageDeviceIds String[]  @db.Uuid
@@ -1359,6 +1382,8 @@ model Device {
   userCount       Int?
   transactionCount Int?
   installationInfo Json?
+  defaultImportTemplateId String? @db.Uuid
+  importProfile   Json?
   notes           String?
   currentConfigVersion Int        @default(1)
   createdAt       DateTime        @default(now()) @db.Timestamptz(3)

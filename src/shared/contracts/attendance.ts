@@ -87,6 +87,7 @@ export const AttendanceStatusSchema = z.enum([
   "OFF_DAY",
   "INCOMPLETE",
   "PENDING_DATA",
+  "AWAITING_SHIFT",
   "UNSCHEDULED_WORK",
   "NOT_EVALUATED",
 ]);
@@ -176,6 +177,9 @@ export const ResolvedEmployeeIdentitySchema = z.object({
     "UNKNOWN",
   ]),
   isActive: z.boolean(),
+  workMode: z
+    .enum(["FIXED_HOURS", "SCHEDULED_ROSTER", "FLEXIBLE", "OPEN"])
+    .optional(),
   hireDate: z.string().nullable(), // YYYY-MM-DD
   terminationDate: z.string().nullable(),
   mappingVersionId: z.string().nullable(),
@@ -310,6 +314,9 @@ export const PolicyConfigSchema = z.object({
   halfDayThresholdSeconds: z.number().int().min(0).default(14_400),
   maxSessionSeconds: z.number().int().min(60).default(57_600), // 16h (up to 90_000+ for 24h shifts)
   maxDailySeconds: z.number().int().min(60).default(86_400),
+  rollingWorkdayWindowSeconds: z.number().int().min(3600).default(86_400), // 24h employee rolling workday (§09)
+  maxInterSessionGapSeconds: z.number().int().min(0).default(14_400), // 4h max gap within same rolling workday (§09)
+  requireExplicitShiftForRoster: z.boolean().default(false), // true for SCHEDULED_ROSTER employees (§12 AWAITING_SHIFT)
 
   // Check-in rules
   earliestCheckInBeforeSec: z.number().int().min(0).default(7200),
@@ -548,6 +555,7 @@ export const CanonicalAttendanceResultSchema = z.object({
   unpaidBreakSeconds: z.number().int().min(0),
   lateSeconds: z.number().int().min(0),
   earlyDepartureSeconds: z.number().int().min(0),
+  postShiftSeconds: z.number().int().min(0).default(0),
   overtimeSeconds: z.number().int().min(0),
   approvedOvertimeSeconds: z.number().int().min(0),
   missingSeconds: z.number().int().min(0),
